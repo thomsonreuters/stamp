@@ -21,6 +21,9 @@ how.
 - **Collection envelopes** bundle multiple attestations into a single signed
   statement with aggregated subjects.
 - **Rekor integration** for upload, fetch, and verify against a transparency log.
+- **Reusable GitHub Actions workflow** for Go builds: one `uses:` line gives
+  signed SLSA provenance. See the
+  [how-to](docs/how-to/cli/use-reusable-go-attestation-workflow.md).
 - **Use it as a CLI or a Go library** — the `pkg/operations` API is a stable
   surface for embedding attestation generation inside other tools.
 

@@ -22,6 +22,7 @@ Task-focused instructions for users who already know what they want to do.
 - [Sign keyless with Fulcio and OIDC](how-to/cli/sign-keyless-with-fulcio.md)
 - [Upload an existing attestation to Rekor](how-to/cli/upload-to-rekor.md)
 - [Verify an attestation](how-to/cli/verify-attestation.md)
+- [Use the reusable Go attestation workflow](how-to/cli/use-reusable-go-attestation-workflow.md)
 - [Fetch a Rekor entry](how-to/cli/fetch-from-rekor.md)
 - [Generate signing keys](how-to/cli/generate-keys.md)
 - [Redact sensitive data from attestations](how-to/cli/redact-sensitive-data.md)
