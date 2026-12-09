@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +33,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"github.com/thomsonreuters/stamp/pkg/intoto"
+	"github.com/thomsonreuters/stamp/pkg/store"
 )
 
 // apiError builds an error shaped like the SDK's: an HTTP response error
@@ -201,3 +204,67 @@ func (f *fakeS3) firstAttemptKey() string {
 	}
 	return ""
 }
+
+// eventLog is an Observer that keeps every event.
+type eventLog struct {
+	mu     sync.Mutex
+	lists  []store.ListEvent
+	gets   []store.GetEvent
+	writes []store.WriteEvent
+}
+
+func (e *eventLog) ObserveList(ev store.ListEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lists = append(e.lists, ev)
+}
+
+func (e *eventLog) ObserveRead(store.ReadEvent) {}
+
+func (e *eventLog) ObserveGet(ev store.GetEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.gets = append(e.gets, ev)
+}
+
+func (e *eventLog) ObserveWrite(ev store.WriteEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.writes = append(e.writes, ev)
+}
+
+// multiObserver fans events out to several observers.
+type multiObserver []store.Observer
+
+func (m multiObserver) ObserveList(e store.ListEvent) {
+	for _, o := range m {
+		o.ObserveList(e)
+	}
+}
+
+func (m multiObserver) ObserveRead(e store.ReadEvent) {
+	for _, o := range m {
+		o.ObserveRead(e)
+	}
+}
+
+func (m multiObserver) ObserveGet(e store.GetEvent) {
+	for _, o := range m {
+		o.ObserveGet(e)
+	}
+}
+
+func (m multiObserver) ObserveWrite(e store.WriteEvent) {
+	for _, o := range m {
+		o.ObserveWrite(e)
+	}
+}
+
+func multiSubjects() []intoto.Subject {
+	return []intoto.Subject{{Digest: map[string]string{
+		"gitCommit": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+		"gitTree":   "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+	}}}
+}
+
+func writeFile(path string, data []byte) error { return os.WriteFile(path, data, 0o644) }

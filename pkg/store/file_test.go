@@ -28,9 +28,9 @@ import (
 
 func fileHarness(prefix string) storetest.Harness {
 	return storetest.Harness{
-		New: func(t *testing.T, limits store.Limits) store.Store {
+		New: func(t *testing.T, limits store.Limits, obs store.Observer) store.Store {
 			t.Helper()
-			s, err := store.NewFileStore(store.FileConfig{Root: t.TempDir(), Prefix: prefix, Limits: limits})
+			s, err := store.NewFileStore(store.FileConfig{Root: t.TempDir(), Prefix: prefix, Limits: limits, Observer: obs})
 			require.NoError(t, err)
 			return s
 		},

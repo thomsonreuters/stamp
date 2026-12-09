@@ -51,10 +51,10 @@ func newS3Store(t *testing.T, fake *fakeS3, cfg store.S3Config) *store.S3Store {
 func s3Harness(prefix string) storetest.Harness {
 	var current *fakeS3
 	return storetest.Harness{
-		New: func(t *testing.T, limits store.Limits) store.Store {
+		New: func(t *testing.T, limits store.Limits, obs store.Observer) store.Store {
 			t.Helper()
 			current = newFakeS3()
-			return newS3Store(t, current, store.S3Config{Prefix: prefix, Limits: limits})
+			return newS3Store(t, current, store.S3Config{Prefix: prefix, Limits: limits, Observer: obs})
 		},
 		Inject: func(t *testing.T, _ store.Store, key store.Key, name string, data []byte) {
 			t.Helper()

@@ -49,6 +49,9 @@ type FileConfig struct {
 
 	// Parallelism is how many objects Get reads at once. Zero takes the default.
 	Parallelism int
+
+	// Observer receives metrics events. Nil discards them.
+	Observer Observer
 }
 
 // FileStore is a Store backed by a directory. It uses the same layout as the
@@ -58,6 +61,7 @@ type FileStore struct {
 	prefix      string
 	limits      Limits
 	parallelism int
+	observer    Observer
 }
 
 var _ Store = (*FileStore)(nil)
@@ -75,6 +79,7 @@ func NewFileStore(cfg FileConfig) (*FileStore, error) {
 		prefix:      cfg.Prefix,
 		limits:      cfg.Limits.WithDefaults(),
 		parallelism: cfg.Parallelism,
+		observer:    observerOrNop(cfg.Observer),
 	}, nil
 }
 
@@ -87,25 +92,55 @@ func (s *FileStore) path(name string) string {
 }
 
 // Get returns every verified bundle stored under the subject digest.
-func (s *FileStore) Get(ctx context.Context, algorithm, value string) ([][]byte, error) {
-	key, err := NewKey(algorithm, value)
-	if err != nil {
+func (s *FileStore) Get(ctx context.Context, algorithm, value string) (bundles [][]byte, err error) {
+	start := time.Now()
+	var (
+		key     Key
+		dropped int
+	)
+	defer func() {
+		s.observer.ObserveGet(GetEvent{
+			Key: key, Duration: time.Since(start), Returned: len(bundles), Dropped: dropped, Err: err,
+		})
+	}()
+
+	if key, err = NewKey(algorithm, value); err != nil {
 		return nil, err
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
+	if err = ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	dir := s.path(key.Prefix())
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return [][]byte{}, nil
-	}
+	listing, err := s.list(dir)
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", key.Prefix(), err)
 	}
 
-	listing := make([]ObjectInfo, 0, len(entries))
+	bundles, dropped, err = collectBundles(ctx, key.Prefix(), listing, s.limits, s.parallelism, s.observer,
+		func(_ context.Context, info ObjectInfo) ([]byte, error) {
+			return s.readObject(filepath.Join(dir, info.Name))
+		})
+	return bundles, err
+}
+
+// list returns the entries of dir. A directory that does not exist is an empty
+// prefix.
+func (s *FileStore) list(dir string) (listing []ObjectInfo, err error) {
+	start := time.Now()
+	defer func() {
+		s.observer.ObserveList(ListEvent{Duration: time.Since(start), Pages: 1, Objects: len(listing), Err: err})
+	}()
+
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	listing = make([]ObjectInfo, 0, len(entries))
 	for _, entry := range entries {
 		info, infoErr := entry.Info()
 		if infoErr != nil {
@@ -113,19 +148,7 @@ func (s *FileStore) Get(ctx context.Context, algorithm, value string) ([][]byte,
 		}
 		listing = append(listing, ObjectInfo{Name: entry.Name(), Size: info.Size()})
 	}
-	if limitErr := CheckListing(key.Prefix(), listing, s.limits); limitErr != nil {
-		return nil, limitErr
-	}
-
-	objects, err := ReadObjects(ctx, listing, s.parallelism, func(_ context.Context, info ObjectInfo) ([]byte, error) {
-		return s.readObject(filepath.Join(dir, info.Name))
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	bundles, _ := VerifiedBundles(objects)
-	return bundles, nil
+	return listing, nil
 }
 
 // readObject reads one regular file. Anything else, such as a symlink or a
@@ -171,7 +194,11 @@ func (s *FileStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Su
 			return nil, ctxErr
 		}
 		target := s.path(key.ObjectName(digest))
+		writeStart := time.Now()
 		created, writeErr := s.writeNew(target, bundle)
+		s.observer.ObserveWrite(WriteEvent{
+			Key: key, Duration: time.Since(writeStart), Outcome: writeOutcome(!created, writeErr), Attempts: 1, Err: writeErr,
+		})
 		if writeErr != nil {
 			return nil, fmt.Errorf("write %s: %w", key, writeErr)
 		}

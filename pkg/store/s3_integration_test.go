@@ -63,7 +63,7 @@ func TestS3Store_Contract_Integration(t *testing.T) {
 	var current string
 
 	storetest.Run(t, storetest.Harness{
-		New: func(t *testing.T, limits store.Limits) store.Store {
+		New: func(t *testing.T, limits store.Limits, obs store.Observer) store.Store {
 			t.Helper()
 			current = fmt.Sprintf("%s/%s", runPrefix, t.Name())
 			s, openErr := store.OpenS3Store(t.Context(), store.S3Config{
@@ -73,6 +73,7 @@ func TestS3Store_Contract_Integration(t *testing.T) {
 				Endpoint:     endpoint,
 				UsePathStyle: endpoint != "",
 				Limits:       limits,
+				Observer:     obs,
 			})
 			require.NoError(t, openErr)
 			return s

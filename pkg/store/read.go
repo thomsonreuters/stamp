@@ -16,7 +16,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 )
@@ -83,4 +85,52 @@ func ReadObjects(
 		return nil, err
 	}
 	return objects, nil
+}
+
+// isCanceled reports whether err is a context cancellation or deadline.
+func isCanceled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// collectBundles is the part of Get every implementation shares: it applies
+// the read limits to the listing, reads the objects (reporting each read to
+// obs), and runs the digest check. dropped is how many objects the check
+// discarded.
+func collectBundles(
+	ctx context.Context,
+	prefix string,
+	listing []ObjectInfo,
+	limits Limits,
+	parallelism int,
+	obs Observer,
+	read func(ctx context.Context, info ObjectInfo) ([]byte, error),
+) (bundles [][]byte, dropped int, err error) {
+	if err = CheckListing(prefix, listing, limits); err != nil {
+		return nil, 0, err
+	}
+
+	objects, err := ReadObjects(ctx, listing, parallelism, func(ctx context.Context, info ObjectInfo) ([]byte, error) {
+		start := time.Now()
+		data, readErr := read(ctx, info)
+		obs.ObserveRead(ReadEvent{Duration: time.Since(start), Bytes: int64(len(data)), Err: readErr})
+		return data, readErr
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+
+	bundles, dropped = VerifiedBundles(objects)
+	return bundles, dropped, nil
+}
+
+// writeOutcome classifies a finished write.
+func writeOutcome(existed bool, err error) WriteOutcome {
+	switch {
+	case err != nil:
+		return WriteFailed
+	case existed:
+		return WriteExisted
+	default:
+		return WriteCreated
+	}
 }
