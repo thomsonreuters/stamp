@@ -119,6 +119,7 @@ func TestPersistIndividualAttestations_PopulatesSubjects(t *testing.T) {
 	require.Len(t, capture.seen, 1)
 	require.Len(t, capture.seen[0].Subjects, 1)
 	assert.Equal(t, "abc", capture.seen[0].Subjects[0].Digest["gitCommit"])
+	assert.False(t, capture.seen[0].IsCollection, "an individual attestation is not a collection")
 }
 
 func TestPersistIndividualAttestations_InvalidStatement(t *testing.T) {
@@ -151,4 +152,11 @@ func TestPersistCollection_PopulatesUnionOfSubjects(t *testing.T) {
 	require.Len(t, capture.seen, 1)
 	require.Len(t, capture.seen[0].Subjects, 1)
 	assert.Equal(t, "git+https://example.com/repo@abc", capture.seen[0].Subjects[0].Name)
+	assert.True(t, capture.seen[0].IsCollection, "destinations that refuse collections need this flag")
+	assert.Equal(t, "wf", capture.seen[0].CollectionName)
+}
+
+func TestS3DestinationIsRegistered(t *testing.T) {
+	assert.True(t, destination.IsRegistered("s3"))
+	assert.True(t, destination.IsRegistered("file"))
 }

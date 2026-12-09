@@ -599,14 +599,16 @@ func (p *WorkflowPipeline) persistCollection(ctx context.Context, manager *desti
 	sum := sha256.Sum256(collection.BundleJSON)
 
 	attestation := &destination.Attestation{
-		ID:            uuid.New().String(),
-		AttestorID:    "collection",
-		PredicateType: collectionv1.CollectionV1URI,
-		Bundle:        collection.BundleJSON,
-		Subjects:      subjects,
-		Timestamp:     time.Now(),
-		SHA256:        hex.EncodeToString(sum[:]),
-		WorkflowName:  p.name,
+		ID:             uuid.New().String(),
+		AttestorID:     "collection",
+		PredicateType:  collectionv1.CollectionV1URI,
+		Bundle:         collection.BundleJSON,
+		Subjects:       subjects,
+		IsCollection:   true,
+		CollectionName: p.name,
+		Timestamp:      time.Now(),
+		SHA256:         hex.EncodeToString(sum[:]),
+		WorkflowName:   p.name,
 	}
 
 	start := time.Now()
