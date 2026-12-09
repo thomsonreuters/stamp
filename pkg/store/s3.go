@@ -1,0 +1,308 @@
+// Copyright 2026 Thomson Reuters
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package store
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
+
+	"github.com/thomsonreuters/stamp/pkg/intoto"
+)
+
+const (
+	// DefaultS3Timeout bounds one Get or Put, retries included.
+	DefaultS3Timeout = 30 * time.Second
+
+	// conditionalWriteAttempts is how often Put tries again when S3 reports a
+	// conflicting concurrent conditional write.
+	conditionalWriteAttempts = 3
+
+	httpStatusConflict           = 409
+	httpStatusPreconditionFailed = 412
+)
+
+// S3Config configures an S3Store. The store has no credential settings: it
+// uses the default AWS credential chain (see LoadAWSConfig).
+type S3Config struct {
+	// Bucket is the bucket name. Required.
+	Bucket string
+
+	// Region is the bucket's region. Empty falls back to the AWS default chain.
+	Region string
+
+	// Prefix is an optional key prefix inside the bucket.
+	Prefix string
+
+	// Endpoint overrides the S3 endpoint, for S3-compatible stores such as MinIO.
+	Endpoint string
+
+	// UsePathStyle selects path-style addressing, which most S3-compatible stores need.
+	UsePathStyle bool
+
+	// Limits bound what Get and Put accept. Zero fields take the defaults.
+	Limits Limits
+
+	// Parallelism is how many objects Get reads at once. Zero takes the default.
+	Parallelism int
+
+	// Timeout bounds one Get or Put. Zero takes DefaultS3Timeout.
+	Timeout time.Duration
+}
+
+// S3Store is a Store backed by an S3 bucket. Objects use the layout described
+// in the package documentation.
+type S3Store struct {
+	client      S3API
+	bucket      string
+	prefix      string
+	limits      Limits
+	parallelism int
+	timeout     time.Duration
+}
+
+var _ Store = (*S3Store)(nil)
+
+// NewS3Store returns a store that uses client. Tests pass a fake client;
+// OpenS3Store builds a real one.
+func NewS3Store(client S3API, cfg S3Config) (*S3Store, error) {
+	if client == nil {
+		return nil, errors.New("s3 client is required")
+	}
+	if cfg.Bucket == "" {
+		return nil, errors.New("s3 bucket is required")
+	}
+	if err := ValidatePrefix(cfg.Prefix); err != nil {
+		return nil, err
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultS3Timeout
+	}
+	return &S3Store{
+		client:      client,
+		bucket:      cfg.Bucket,
+		prefix:      cfg.Prefix,
+		limits:      cfg.Limits.WithDefaults(),
+		parallelism: cfg.Parallelism,
+		timeout:     timeout,
+	}, nil
+}
+
+// OpenS3Store loads AWS configuration from the default credential chain and
+// returns a store using it.
+func OpenS3Store(ctx context.Context, cfg S3Config) (*S3Store, error) {
+	awsCfg, err := LoadAWSConfig(ctx, cfg.Region)
+	if err != nil {
+		return nil, err
+	}
+	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+		if cfg.Endpoint != "" {
+			o.BaseEndpoint = aws.String(cfg.Endpoint)
+		}
+		o.UsePathStyle = cfg.UsePathStyle
+	})
+	return NewS3Store(client, cfg)
+}
+
+// objectKey returns the S3 key for an object name.
+func (s *S3Store) objectKey(name string) string {
+	return JoinPrefix(s.prefix, name)
+}
+
+// location returns the s3:// URL of an S3 key.
+func (s *S3Store) location(key string) string {
+	return "s3://" + s.bucket + "/" + key
+}
+
+// Get returns every verified bundle stored under the subject digest.
+func (s *S3Store) Get(ctx context.Context, algorithm, value string) ([][]byte, error) {
+	key, err := NewKey(algorithm, value)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	prefix := s.objectKey(key.Prefix())
+	listing, err := s.list(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if limitErr := CheckListing(prefix, listing, s.limits); limitErr != nil {
+		return nil, limitErr
+	}
+
+	objects, err := ReadObjects(ctx, listing, s.parallelism, s.read)
+	if err != nil {
+		return nil, err
+	}
+
+	bundles, _ := VerifiedBundles(objects)
+	return bundles, nil
+}
+
+// list returns every object under prefix. It stops as soon as the object
+// limit is passed, so junk under one digest cannot make the store page
+// through an unbounded listing.
+func (s *S3Store) list(ctx context.Context, prefix string) ([]ObjectInfo, error) {
+	var (
+		listing []ObjectInfo
+		token   *string
+	)
+	for {
+		page, err := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+			Bucket:            aws.String(s.bucket),
+			Prefix:            aws.String(prefix),
+			ContinuationToken: token,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list %s: %w", s.location(prefix), err)
+		}
+		for _, obj := range page.Contents {
+			listing = append(listing, ObjectInfo{Name: aws.ToString(obj.Key), Size: aws.ToInt64(obj.Size)})
+		}
+		if len(listing) > s.limits.MaxObjects || !aws.ToBool(page.IsTruncated) {
+			return listing, nil
+		}
+		token = page.NextContinuationToken
+		if token == nil {
+			return nil, fmt.Errorf("list %s: truncated page without a continuation token", s.location(prefix))
+		}
+	}
+}
+
+// read fetches one object, refusing anything over the size limit.
+func (s *S3Store) read(ctx context.Context, info ObjectInfo) ([]byte, error) {
+	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(info.Name),
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = out.Body.Close() }()
+
+	// Read one byte past the limit so an object that grew after listing is caught.
+	data, err := io.ReadAll(io.LimitReader(out.Body, s.limits.MaxObjectSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > s.limits.MaxObjectSize {
+		return nil, fmt.Errorf("%w: %s", ErrObjectTooLarge, info.Name)
+	}
+	return data, nil
+}
+
+// Put writes the bundle under every usable subject digest with a conditional
+// write, so an existing object is never replaced. Writes to several subject
+// prefixes are not atomic; each is idempotent, so running Put again repairs a
+// partial write.
+func (s *S3Store) Put(ctx context.Context, bundle []byte, subjects []intoto.Subject) (*PutResult, error) {
+	keys, err := CheckPut(bundle, subjects, s.limits)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	sum := sha256.Sum256(bundle)
+	digest := BundleDigest(bundle)
+	checksum := base64.StdEncoding.EncodeToString(sum[:])
+
+	result := &PutResult{Objects: make([]PutObject, 0, len(keys))}
+	for _, key := range keys {
+		s3Key := s.objectKey(key.ObjectName(digest))
+		etag, existed, putErr := s.putIfAbsent(ctx, s3Key, bundle, checksum)
+		if putErr != nil {
+			return nil, fmt.Errorf("write %s: %w", key, putErr)
+		}
+		id := etag
+		if id == "" {
+			id = digest
+		}
+		result.Objects = append(result.Objects, PutObject{
+			Key:      key,
+			Location: s.location(s3Key),
+			ID:       id,
+			Existed:  existed,
+		})
+	}
+	result.Timestamp = time.Now()
+	return result, nil
+}
+
+// putIfAbsent writes data to key with If-None-Match: *. A 412 means the
+// object is already stored, which is success. A 409 means a concurrent
+// conditional write is in flight, so it tries again.
+func (s *S3Store) putIfAbsent(ctx context.Context, key string, data []byte, checksum string) (etag string, existed bool, err error) {
+	for attempt := 1; ; attempt++ {
+		if err = ctx.Err(); err != nil {
+			return "", false, err
+		}
+		out, putErr := s.client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:         aws.String(s.bucket),
+			Key:            aws.String(key),
+			Body:           bytes.NewReader(data),
+			ContentType:    aws.String(ContentType),
+			ChecksumSHA256: aws.String(checksum),
+			IfNoneMatch:    aws.String("*"),
+		})
+		switch {
+		case putErr == nil:
+			return strings.Trim(aws.ToString(out.ETag), `"`), false, nil
+		case hasStatus(putErr, httpStatusPreconditionFailed) || hasErrorCode(putErr, "PreconditionFailed"):
+			return "", true, nil
+		case (hasStatus(putErr, httpStatusConflict) || hasErrorCode(putErr, "ConditionalRequestConflict")) &&
+			attempt < conditionalWriteAttempts:
+			continue
+		default:
+			return "", false, putErr
+		}
+	}
+}
+
+// HealthCheck verifies the bucket exists and the caller can reach it.
+func (s *S3Store) HealthCheck(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	if _, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.bucket)}); err != nil {
+		return fmt.Errorf("head bucket %s: %w", s.bucket, err)
+	}
+	return nil
+}
+
+// hasStatus reports whether err carries the given HTTP status code.
+func hasStatus(err error, status int) bool {
+	var withStatus interface{ HTTPStatusCode() int }
+	return errors.As(err, &withStatus) && withStatus.HTTPStatusCode() == status
+}
+
+// hasErrorCode reports whether err is an S3 API error with the given code.
+func hasErrorCode(err error, code string) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == code
+}

@@ -140,12 +140,13 @@ func KeysFromSubjects(subjects []intoto.Subject) ([]Key, error) {
 }
 
 // JoinPrefix returns name under an optional store prefix, using forward slashes.
+// A trailing slash on name is kept: listing relies on it.
 func JoinPrefix(prefix, name string) string {
 	prefix = strings.Trim(prefix, "/")
 	if prefix == "" {
 		return name
 	}
-	return path.Join(prefix, name)
+	return prefix + "/" + name
 }
 
 // ValidatePrefix rejects store prefixes that could escape the store root or

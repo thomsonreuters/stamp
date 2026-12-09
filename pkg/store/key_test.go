@@ -205,6 +205,8 @@ func TestJoinPrefix(t *testing.T) {
 	assert.Equal(t, "x/y.json", JoinPrefix("", "x/y.json"))
 	assert.Equal(t, "p/x/y.json", JoinPrefix("p", "x/y.json"))
 	assert.Equal(t, "p/q/x/y.json", JoinPrefix("/p/q/", "x/y.json"))
+	assert.Equal(t, "p/x/", JoinPrefix("p", "x/"), "a trailing slash must survive")
+	assert.Equal(t, "x/", JoinPrefix("", "x/"))
 }
 
 func TestLimits_WithDefaults(t *testing.T) {
