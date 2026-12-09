@@ -42,7 +42,6 @@ import (
 	"time"
 
 	"github.com/aws/smithy-go"
-
 	"github.com/thomsonreuters/stamp/pkg/destination"
 	"github.com/thomsonreuters/stamp/pkg/intoto"
 	"github.com/thomsonreuters/stamp/pkg/store"

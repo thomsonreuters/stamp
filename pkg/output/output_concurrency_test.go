@@ -87,7 +87,7 @@ func TestOutput_ConcurrentMessagesStayWholeAndOnTheirOwnLine(t *testing.T) {
 	want := expectedTokens()
 	seen := make(map[string]int, len(want))
 	blank := 0
-	for _, line := range strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSuffix(buf.String(), "\n"), "\n") {
 		if line == "" {
 			blank++
 			continue
@@ -189,7 +189,7 @@ func TestOutput_ConcurrentWritesWhileSettingsChange(t *testing.T) {
 	}
 	wg.Wait()
 
-	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
 		if line == "" {
 			continue
 		}

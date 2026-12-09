@@ -16,13 +16,13 @@ package pipeline
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	"github.com/thomsonreuters/stamp/pkg/config"
 	"github.com/thomsonreuters/stamp/pkg/config/flags"
 	"github.com/thomsonreuters/stamp/pkg/destination"
@@ -405,9 +405,7 @@ func TestPersistCollection_NoDestinationAcceptsIt(t *testing.T) {
 // persistOn builds a pipeline configured as the CLI would for --persist.
 func persistOn(extra map[string]any) *BasePipeline {
 	values := map[string]any{flags.RunPersist: true}
-	for k, v := range extra {
-		values[k] = v
-	}
+	maps.Copy(values, extra)
 	return basePipeline(configWith(values))
 }
 

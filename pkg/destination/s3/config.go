@@ -265,11 +265,8 @@ func rejectUnknownKeys(m map[string]any) error {
 	slices.Sort(unknown)
 
 	msg := fmt.Sprintf("unknown setting %s (valid: %s)", strings.Join(unknown, ", "), strings.Join(knownKeys, ", "))
-	for _, key := range unknown {
-		if looksLikeCredential(key) {
-			msg += "; the s3 destination has no credential settings and uses the default AWS credential chain"
-			break
-		}
+	if slices.ContainsFunc(unknown, looksLikeCredential) {
+		msg += "; the s3 destination has no credential settings and uses the default AWS credential chain"
 	}
 	return errors.New(msg)
 }

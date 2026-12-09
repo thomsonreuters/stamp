@@ -36,7 +36,9 @@ func fileHarness(prefix string) storetest.Harness {
 		},
 		Inject: func(t *testing.T, s store.Store, key store.Key, name string, data []byte) {
 			t.Helper()
-			dir := filepath.Join(s.(*store.FileStore).Root(), filepath.FromSlash(store.JoinPrefix(prefix, key.Prefix())))
+			fileStore, ok := s.(*store.FileStore)
+			require.True(t, ok, "the harness builds file stores")
+			dir := filepath.Join(fileStore.Root(), filepath.FromSlash(store.JoinPrefix(prefix, key.Prefix())))
 			require.NoError(t, os.MkdirAll(dir, 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0o644))
 		},

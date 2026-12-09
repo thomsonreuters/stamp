@@ -154,6 +154,21 @@ func IsLimitError(err error) bool {
 	return errors.Is(err, ErrTooManyObjects) || errors.Is(err, ErrObjectTooLarge)
 }
 
+// getResult is what one Get produced, kept so it can be reported to an Observer
+// whether or not the Get succeeded.
+type getResult struct {
+	key     Key
+	bundles [][]byte
+	dropped int
+}
+
+// reportGet sends a finished Get to obs.
+func reportGet(obs Observer, start time.Time, res getResult, err error) {
+	obs.ObserveGet(GetEvent{
+		Key: res.key, Duration: time.Since(start), Returned: len(res.bundles), Dropped: res.dropped, Err: err,
+	})
+}
+
 // nopObserver discards every event.
 type nopObserver struct{}
 
@@ -185,10 +200,9 @@ func (l Latency) Mean() time.Duration {
 	return l.Total / time.Duration(l.Count)
 }
 
-func (l *Latency) add(d time.Duration) {
-	l.Count++
-	l.Total += d
-	l.Max = max(l.Max, d)
+// plus returns l with one more duration counted.
+func (l Latency) plus(d time.Duration) Latency {
+	return Latency{Count: l.Count + 1, Total: l.Total + d, Max: max(l.Max, d)}
 }
 
 // Counters is an Observer that keeps running totals in memory. Use it where
@@ -247,7 +261,7 @@ func (c *Counters) Snapshot() Snapshot {
 func (c *Counters) ObserveList(e ListEvent) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.snap.List.add(e.Duration)
+	c.snap.List = c.snap.List.plus(e.Duration)
 	c.snap.ListPages += int64(e.Pages)
 	if e.Err != nil {
 		c.snap.ListErrs++
@@ -258,7 +272,7 @@ func (c *Counters) ObserveList(e ListEvent) {
 func (c *Counters) ObserveRead(e ReadEvent) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.snap.Read.add(e.Duration)
+	c.snap.Read = c.snap.Read.plus(e.Duration)
 	if e.Err != nil {
 		c.snap.ReadErrs++
 	}
@@ -268,7 +282,7 @@ func (c *Counters) ObserveRead(e ReadEvent) {
 func (c *Counters) ObserveGet(e GetEvent) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.snap.Get.add(e.Duration)
+	c.snap.Get = c.snap.Get.plus(e.Duration)
 	c.snap.Gets++
 	c.snap.ObjectsReturned += int64(e.Returned)
 	c.snap.ObjectsDropped += int64(e.Dropped)

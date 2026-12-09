@@ -30,8 +30,8 @@ type Workflow struct {
 	Rekor         RekorConfig `yaml:"rekor"                    mapstructure:"rekor"`
 	// Destinations lists where the workflow's signed attestations are persisted.
 	// When set, it replaces the destination chosen by --persist for this workflow.
-	Destinations []Destination `yaml:"destinations,omitempty"   mapstructure:"destinations,omitempty"`
-	Attestors    []Attestor    `yaml:"attestors"                mapstructure:"attestors"`
+	Destinations []Destination `yaml:"destinations,omitempty" mapstructure:"destinations,omitempty"`
+	Attestors    []Attestor    `yaml:"attestors"              mapstructure:"attestors"`
 }
 
 // Validate checks that the workflow is valid.
@@ -97,10 +97,10 @@ func (w *Workflow) validateDestinations() error {
 // Destination names one place a workflow persists its attestations.
 type Destination struct {
 	// Name identifies the destination in logs and errors. It defaults to the type.
-	Name string `yaml:"name,omitempty"   mapstructure:"name,omitempty"`
+	Name string `yaml:"name,omitempty" mapstructure:"name,omitempty"`
 
 	// Type is a registered destination type, such as "file" or "s3".
-	Type string `yaml:"type"             mapstructure:"type"`
+	Type string `yaml:"type" mapstructure:"type"`
 
 	// Config holds the type's settings. See the type's documentation.
 	Config map[string]any `yaml:"config,omitempty" mapstructure:"config,omitempty"`

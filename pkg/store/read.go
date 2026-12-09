@@ -104,8 +104,8 @@ func collectBundles(
 	parallelism int,
 	obs Observer,
 	read func(ctx context.Context, info ObjectInfo) ([]byte, error),
-) (bundles [][]byte, dropped int, err error) {
-	if err = CheckListing(prefix, listing, limits); err != nil {
+) ([][]byte, int, error) {
+	if err := CheckListing(prefix, listing, limits); err != nil {
 		return nil, 0, err
 	}
 
@@ -119,7 +119,7 @@ func collectBundles(
 		return nil, 0, err
 	}
 
-	bundles, dropped = VerifiedBundles(objects)
+	bundles, dropped := VerifiedBundles(objects)
 	return bundles, dropped, nil
 }
 

@@ -92,46 +92,45 @@ func (s *FileStore) path(name string) string {
 }
 
 // Get returns every verified bundle stored under the subject digest.
-func (s *FileStore) Get(ctx context.Context, algorithm, value string) (bundles [][]byte, err error) {
+func (s *FileStore) Get(ctx context.Context, algorithm, value string) ([][]byte, error) {
 	start := time.Now()
-	var (
-		key     Key
-		dropped int
-	)
-	defer func() {
-		s.observer.ObserveGet(GetEvent{
-			Key: key, Duration: time.Since(start), Returned: len(bundles), Dropped: dropped, Err: err,
-		})
-	}()
+	res, err := s.get(ctx, algorithm, value)
+	reportGet(s.observer, start, res, err)
+	return res.bundles, err
+}
 
-	if key, err = NewKey(algorithm, value); err != nil {
-		return nil, err
+func (s *FileStore) get(ctx context.Context, algorithm, value string) (getResult, error) {
+	key, err := NewKey(algorithm, value)
+	if err != nil {
+		return getResult{}, err
 	}
-	if err = ctx.Err(); err != nil {
-		return nil, err
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return getResult{key: key}, ctxErr
 	}
 
 	dir := s.path(key.Prefix())
 	listing, err := s.list(dir)
 	if err != nil {
-		return nil, fmt.Errorf("list %s: %w", key.Prefix(), err)
+		return getResult{key: key}, fmt.Errorf("list %s: %w", key.Prefix(), err)
 	}
 
-	bundles, dropped, err = collectBundles(ctx, key.Prefix(), listing, s.limits, s.parallelism, s.observer,
+	bundles, dropped, err := collectBundles(ctx, key.Prefix(), listing, s.limits, s.parallelism, s.observer,
 		func(_ context.Context, info ObjectInfo) ([]byte, error) {
 			return s.readObject(filepath.Join(dir, info.Name))
 		})
-	return bundles, err
+	return getResult{key: key, bundles: bundles, dropped: dropped}, err
 }
 
-// list returns the entries of dir. A directory that does not exist is an empty
-// prefix.
-func (s *FileStore) list(dir string) (listing []ObjectInfo, err error) {
+// list returns the entries of dir and reports the listing. A directory that
+// does not exist is an empty prefix.
+func (s *FileStore) list(dir string) ([]ObjectInfo, error) {
 	start := time.Now()
-	defer func() {
-		s.observer.ObserveList(ListEvent{Duration: time.Since(start), Pages: 1, Objects: len(listing), Err: err})
-	}()
+	listing, err := listDir(dir)
+	s.observer.ObserveList(ListEvent{Duration: time.Since(start), Pages: 1, Objects: len(listing), Err: err})
+	return listing, err
+}
 
+func listDir(dir string) ([]ObjectInfo, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -140,7 +139,7 @@ func (s *FileStore) list(dir string) (listing []ObjectInfo, err error) {
 		return nil, err
 	}
 
-	listing = make([]ObjectInfo, 0, len(entries))
+	listing := make([]ObjectInfo, 0, len(entries))
 	for _, entry := range entries {
 		info, infoErr := entry.Info()
 		if infoErr != nil {
@@ -213,16 +212,16 @@ func (s *FileStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Su
 	return result, nil
 }
 
-// writeNew writes data to target only if target does not exist. It writes a
-// temporary file and hard-links it into place: the link fails if the target
-// exists, which is the filesystem's conditional write, and a reader never sees
-// a partial file.
-func (s *FileStore) writeNew(target string, data []byte) (created bool, err error) {
+// writeNew writes data to target only if target does not exist, and reports
+// whether it created it. It writes a temporary file and hard-links it into
+// place: the link fails if the target exists, which is the filesystem's
+// conditional write, and a reader never sees a partial file.
+func (s *FileStore) writeNew(target string, data []byte) (bool, error) {
 	tmpDir := filepath.Join(s.root, tmpDirName)
-	if err = os.MkdirAll(tmpDir, dirMode); err != nil {
+	if err := os.MkdirAll(tmpDir, dirMode); err != nil {
 		return false, err
 	}
-	if err = os.MkdirAll(filepath.Dir(target), dirMode); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), dirMode); err != nil {
 		return false, err
 	}
 
@@ -232,22 +231,22 @@ func (s *FileStore) writeNew(target string, data []byte) (created bool, err erro
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 
-	if _, err = tmp.Write(data); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return false, err
 	}
-	if err = tmp.Sync(); err != nil {
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return false, err
 	}
-	if err = tmp.Close(); err != nil {
+	if err := tmp.Close(); err != nil {
 		return false, err
 	}
-	if err = os.Chmod(tmp.Name(), fileMode); err != nil {
+	if err := os.Chmod(tmp.Name(), fileMode); err != nil {
 		return false, err
 	}
 
-	if err = os.Link(tmp.Name(), target); err != nil {
+	if err := os.Link(tmp.Name(), target); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return false, nil
 		}

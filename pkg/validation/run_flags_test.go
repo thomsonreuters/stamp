@@ -22,7 +22,6 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	"github.com/thomsonreuters/stamp/pkg/config"
 	"github.com/thomsonreuters/stamp/pkg/config/flags"
 	plugincobra "github.com/thomsonreuters/stamp/plugins/cobra"
@@ -105,14 +104,24 @@ func TestRunFlags_ConflictingCombinationsAreRejected(t *testing.T) {
 // that rejected everything would pass the test above.
 func TestRunFlags_ValidCombinationsAreAccepted(t *testing.T) {
 	tests := map[string][]string{
-		"nothing":                         {},
-		"attestor":                        {"--attestor", "git"},
-		"workflows":                       {"--all", "--tags", "ci"},
-		"persist":                         {"--attestor", "git", "--persist"},
-		"persist to file explicitly":      {"--attestor", "git", "--persist", "--destination", "file"},
-		"persist with file flags":         {"--attestor", "git", "--persist", "--force", "--template", "./x/${id}.json"},
-		"persist to s3":                   {"--attestor", "git", "--persist", "--destination", "s3"},
-		"persist to s3 with settings":     {"--attestor", "git", "--persist", "--destination", "s3", "--destination-set", "bucket=b", "--destination-set", "region=us-east-1"},
+		"nothing":                    {},
+		"attestor":                   {"--attestor", "git"},
+		"workflows":                  {"--all", "--tags", "ci"},
+		"persist":                    {"--attestor", "git", "--persist"},
+		"persist to file explicitly": {"--attestor", "git", "--persist", "--destination", "file"},
+		"persist with file flags":    {"--attestor", "git", "--persist", "--force", "--template", "./x/${id}.json"},
+		"persist to s3":              {"--attestor", "git", "--persist", "--destination", "s3"},
+		"persist to s3 with settings": {
+			"--attestor",
+			"git",
+			"--persist",
+			"--destination",
+			"s3",
+			"--destination-set",
+			"bucket=b",
+			"--destination-set",
+			"region=us-east-1",
+		},
 		"attestor settings next to those": {"--attestor", "git", "--set", "branch=main", "--persist", "--destination", "s3"},
 	}
 	for name, args := range tests {

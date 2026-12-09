@@ -26,7 +26,6 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	"github.com/thomsonreuters/stamp/pkg/destination"
 	"github.com/thomsonreuters/stamp/pkg/intoto"
 	"github.com/thomsonreuters/stamp/pkg/logger"
@@ -162,7 +161,12 @@ func TestValidateConfig_RejectsUnknownSettings(t *testing.T) {
 	}{
 		{"typo", map[string]any{"bucket": "b", "regoin": "us-east-1"}, []string{"unknown setting regoin", "valid: bucket, region"}, true},
 		{"several are sorted", map[string]any{"bucket": "b", "zeta": 1, "alpha": 2}, []string{"unknown setting alpha, zeta"}, true},
-		{"access key", map[string]any{"bucket": "b", "access_key": "AKIA-SECRET-VALUE-1"}, []string{"unknown setting access_key", "no credential settings"}, false},
+		{
+			"access key",
+			map[string]any{"bucket": "b", "access_key": "AKIA-SECRET-VALUE-1"},
+			[]string{"unknown setting access_key", "no credential settings"},
+			false,
+		},
 		{"secret", map[string]any{"bucket": "b", "secret_access_key": "SECRET-VALUE-2"}, []string{"no credential settings"}, false},
 		{"session token", map[string]any{"bucket": "b", "session_token": "SECRET-VALUE-3"}, []string{"no credential settings"}, false},
 		{"profile", map[string]any{"bucket": "b", "profile": "prod"}, []string{"no credential settings"}, false},
@@ -685,9 +689,17 @@ func TestConflictingSettingsAreRejected(t *testing.T) {
 		{"bucket and prefix look like one path", map[string]any{"bucket": "b/team", "prefix": "x"}, "not a path or URL"},
 		{"algorithm limited to a name the store cannot key", map[string]any{"bucket": "b", "algorithms": "sha1"}, "unsupported digest name"},
 		{"a size limit and a timeout that cannot both hold", map[string]any{"bucket": "b", "max_object_size": 0, "timeout": "0s"}, "max_object_size"},
-		{"credentials alongside a valid bucket", map[string]any{"bucket": "b", "access_key_id": "x", "secret_access_key": "y"}, "no credential settings"},
+		{
+			"credentials alongside a valid bucket",
+			map[string]any{"bucket": "b", "access_key_id": "x", "secret_access_key": "y"},
+			"no credential settings",
+		},
 		{"a kms key, which the bucket policy owns", map[string]any{"bucket": "b", "kms_key_id": "k", "encryption": "aws:kms"}, "unknown setting"},
-		{"a key template, which the digest layout replaces", map[string]any{"bucket": "b", "key_template": "${id}.json"}, "unknown setting key_template"},
+		{
+			"a key template, which the digest layout replaces",
+			map[string]any{"bucket": "b", "key_template": "${id}.json"},
+			"unknown setting key_template",
+		},
 		{"a storage class", map[string]any{"bucket": "b", "storage_class": "GLACIER"}, "unknown setting storage_class"},
 		{"overwrite, which a conditional write forbids", map[string]any{"bucket": "b", "overwrite": true}, "unknown setting overwrite"},
 		{"an upload path, which the key layout replaces", map[string]any{"bucket": "b", "path": "./x/${id}"}, "unknown setting path"},

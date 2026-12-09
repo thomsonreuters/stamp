@@ -32,6 +32,21 @@ import (
 )
 
 const (
+	// smallSizeLimit is a size limit small enough to exceed with a short bundle.
+	smallSizeLimit = 16
+
+	// hexRepeats builds digest values of a valid, short and long length.
+	hexRepeats = 8
+
+	// sha256HexLength is the length of a hex SHA-256, and so of a bundle digest.
+	sha256HexLength = 64
+
+	// half is the share of repeated writes in countersTotals: one in two.
+	half = 0.5
+
+	// rateTolerance is how far a computed rate may be from the expected one.
+	rateTolerance = 0.0001
+
 	commitSHA = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 	treeSHA   = "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
 	imageSHA  = "a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8"
@@ -190,7 +205,7 @@ func invalidKeyRejected(t *testing.T, h Harness) {
 }
 
 func putRejectsBadInput(t *testing.T, h Harness) {
-	s := h.New(t, store.Limits{MaxObjectSize: 16}, nil)
+	s := h.New(t, store.Limits{MaxObjectSize: smallSizeLimit}, nil)
 	ctx := context.Background()
 
 	_, err := s.Put(ctx, nil, imageSubjects())
@@ -199,7 +214,7 @@ func putRejectsBadInput(t *testing.T, h Harness) {
 	_, err = s.Put(ctx, []byte(`{"n":1}`), nil)
 	require.ErrorIs(t, err, store.ErrNoSubjects)
 
-	_, err = s.Put(ctx, []byte(strings.Repeat("x", 17)), imageSubjects())
+	_, err = s.Put(ctx, []byte(strings.Repeat("x", smallSizeLimit+1)), imageSubjects())
 	require.ErrorIs(t, err, store.ErrObjectTooLarge)
 
 	assert.Empty(t, get(t, s, "sha256", imageSHA), "a rejected Put must write nothing")
@@ -218,8 +233,8 @@ func putIgnoresUnusableDigests(t *testing.T, h Harness) {
 
 func prefixDoesNotMatchLongerValue(t *testing.T, h Harness) {
 	s := h.New(t, store.Limits{}, nil)
-	short := strings.Repeat("ab", 8)
-	long := short + strings.Repeat("cd", 8)
+	short := strings.Repeat("ab", hexRepeats)
+	long := short + strings.Repeat("cd", hexRepeats)
 
 	_, err := s.Put(context.Background(), []byte(`{"n":"long"}`),
 		[]intoto.Subject{{Digest: map[string]string{"sha256": long}}})
@@ -232,19 +247,19 @@ func prefixDoesNotMatchLongerValue(t *testing.T, h Harness) {
 func mismatchedObjectDropped(t *testing.T, h Harness) {
 	s := h.New(t, store.Limits{}, nil)
 	key := store.Key{Algorithm: "sha256", Value: imageSHA}
-	real := []byte(`{"real":true}`)
-	_, err := s.Put(context.Background(), real, imageSubjects())
+	signed := []byte(`{"real":true}`)
+	_, err := s.Put(context.Background(), signed, imageSubjects())
 	require.NoError(t, err)
 
 	junk := []byte(`{"junk":true}`)
-	h.Inject(t, s, key, store.BundleDigest(real[:5])+store.ObjectSuffix, junk)
+	h.Inject(t, s, key, store.BundleDigest(signed[:5])+store.ObjectSuffix, junk)
 	h.Inject(t, s, key, "not-a-digest"+store.ObjectSuffix, junk)
 	h.Inject(t, s, key, store.BundleDigest(junk), junk)
 
 	got := get(t, s, "sha256", imageSHA)
 
 	require.Len(t, got, 1, "objects whose bytes do not match their key must be dropped")
-	assert.Equal(t, real, got[0])
+	assert.Equal(t, signed, got[0])
 }
 
 func overLimitPrefixErrors(t *testing.T, h Harness) {
@@ -266,7 +281,7 @@ func oversizedObjectErrors(t *testing.T, h Harness) {
 	key := store.Key{Algorithm: "sha256", Value: imageSHA}
 	_, err := s.Put(context.Background(), []byte(`{"ok":1}`), imageSubjects())
 	require.NoError(t, err)
-	big := []byte(strings.Repeat("x", 64))
+	big := []byte(strings.Repeat("x", 2*sha256HexLength))
 	h.Inject(t, s, key, store.BundleDigest(big)+store.ObjectSuffix, big)
 
 	got, err := s.Get(context.Background(), "sha256", imageSHA)
@@ -373,7 +388,7 @@ func observerSeesWrites(t *testing.T, h Harness) {
 	assert.Equal(t, store.WriteExisted, rec.writes[1].Outcome, "a repeat write is reported as already stored")
 	for _, w := range rec.writes {
 		assert.Equal(t, store.Key{Algorithm: "sha256", Value: imageSHA}, w.Key)
-		assert.NoError(t, w.Err)
+		require.NoError(t, w.Err)
 		assert.Equal(t, 1, w.Attempts)
 		assert.GreaterOrEqual(t, w.Duration, time.Duration(0))
 	}
@@ -388,7 +403,7 @@ func observerSeesGet(t *testing.T, h Harness) {
 		require.NoError(t, err)
 	}
 	junk := []byte(`{"junk":true}`)
-	h.Inject(t, s, key, strings.Repeat("0", 64)+store.ObjectSuffix, junk)
+	h.Inject(t, s, key, strings.Repeat("0", sha256HexLength)+store.ObjectSuffix, junk)
 
 	got := get(t, s, "sha256", imageSHA)
 
@@ -397,17 +412,17 @@ func observerSeesGet(t *testing.T, h Harness) {
 	assert.Equal(t, key, rec.gets[0].Key)
 	assert.Equal(t, 2, rec.gets[0].Returned)
 	assert.Equal(t, 1, rec.gets[0].Dropped, "the object that fails the digest check is counted")
-	assert.NoError(t, rec.gets[0].Err)
+	require.NoError(t, rec.gets[0].Err)
 	assert.GreaterOrEqual(t, rec.gets[0].Duration, time.Duration(0))
 
 	require.Len(t, rec.lists, 1)
 	assert.Equal(t, 3, rec.lists[0].Objects)
 	assert.GreaterOrEqual(t, rec.lists[0].Pages, 1)
-	assert.NoError(t, rec.lists[0].Err)
+	require.NoError(t, rec.lists[0].Err)
 
 	require.Len(t, rec.reads, 3, "every listed object is read, including the one later dropped")
 	for _, r := range rec.reads {
-		assert.NoError(t, r.Err)
+		require.NoError(t, r.Err)
 		assert.Positive(t, r.Bytes)
 	}
 }
@@ -455,7 +470,7 @@ func countersTotals(t *testing.T, h Harness) {
 	require.NoError(t, err)
 	_, err = s.Put(context.Background(), bundle, imageSubjects())
 	require.NoError(t, err)
-	h.Inject(t, s, key, strings.Repeat("0", 64)+store.ObjectSuffix, []byte(`{"junk":true}`))
+	h.Inject(t, s, key, strings.Repeat("0", sha256HexLength)+store.ObjectSuffix, []byte(`{"junk":true}`))
 	_ = get(t, s, "sha256", imageSHA)
 	_, err = s.Get(context.Background(), "md5", imageSHA)
 	require.Error(t, err)
@@ -471,7 +486,7 @@ func countersTotals(t *testing.T, h Harness) {
 	assert.EqualValues(t, 1, snap.WritesCreated)
 	assert.EqualValues(t, 1, snap.WritesExisted)
 	assert.EqualValues(t, 0, snap.WritesFailed)
-	assert.InDelta(t, 0.5, snap.ExistedRate(), 0.0001)
+	assert.InDelta(t, half, snap.ExistedRate(), rateTolerance)
 	assert.EqualValues(t, 1, snap.List.Count)
 	assert.EqualValues(t, 2, snap.Read.Count)
 }

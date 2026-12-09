@@ -194,7 +194,7 @@ func TestVerifiedBundles_Empty(t *testing.T) {
 
 func TestValidatePrefix(t *testing.T) {
 	for _, ok := range []string{"", "attestations", "a/b", "/a/b/", "team-1/prod"} {
-		assert.NoError(t, ValidatePrefix(ok), ok)
+		require.NoError(t, ValidatePrefix(ok), ok)
 	}
 	for _, bad := range []string{"..", "a/../b", "a//b", "./a", `a\b`, "a\x00b"} {
 		require.ErrorIs(t, ValidatePrefix(bad), ErrInvalidKey, bad)

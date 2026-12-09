@@ -158,7 +158,7 @@ func ValidatePrefix(prefix string) error {
 	if strings.ContainsAny(prefix, "\\\x00") {
 		return fmt.Errorf("%w: prefix contains a backslash or NUL", ErrInvalidKey)
 	}
-	for _, part := range strings.Split(strings.Trim(prefix, "/"), "/") {
+	for part := range strings.SplitSeq(strings.Trim(prefix, "/"), "/") {
 		if part == "" || part == "." || part == ".." {
 			return fmt.Errorf("%w: prefix has an empty, '.' or '..' segment", ErrInvalidKey)
 		}
@@ -177,7 +177,8 @@ type Object struct {
 // whose bytes hash to the digest in their name, removes duplicates, and
 // reports how many objects it dropped so the caller can count them in a metric.
 // The result is ordered by bundle digest so reads are deterministic.
-func VerifiedBundles(objects []Object) (bundles [][]byte, dropped int) {
+func VerifiedBundles(objects []Object) ([][]byte, int) {
+	dropped := 0
 	byDigest := make(map[string][]byte, len(objects))
 	for _, obj := range objects {
 		digest, ok := digestFromName(obj.Name)
@@ -194,7 +195,7 @@ func VerifiedBundles(objects []Object) (bundles [][]byte, dropped int) {
 	}
 	slices.Sort(digests)
 
-	bundles = make([][]byte, 0, len(digests))
+	bundles := make([][]byte, 0, len(digests))
 	for _, d := range digests {
 		bundles = append(bundles, byDigest[d])
 	}

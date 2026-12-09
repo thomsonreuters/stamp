@@ -28,7 +28,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
-
 	"github.com/thomsonreuters/stamp/pkg/intoto"
 )
 
@@ -143,20 +142,17 @@ func (s *S3Store) location(key string) string {
 }
 
 // Get returns every verified bundle stored under the subject digest.
-func (s *S3Store) Get(ctx context.Context, algorithm, value string) (bundles [][]byte, err error) {
+func (s *S3Store) Get(ctx context.Context, algorithm, value string) ([][]byte, error) {
 	start := time.Now()
-	var (
-		key     Key
-		dropped int
-	)
-	defer func() {
-		s.observer.ObserveGet(GetEvent{
-			Key: key, Duration: time.Since(start), Returned: len(bundles), Dropped: dropped, Err: err,
-		})
-	}()
+	res, err := s.get(ctx, algorithm, value)
+	reportGet(s.observer, start, res, err)
+	return res.bundles, err
+}
 
-	if key, err = NewKey(algorithm, value); err != nil {
-		return nil, err
+func (s *S3Store) get(ctx context.Context, algorithm, value string) (getResult, error) {
+	key, err := NewKey(algorithm, value)
+	if err != nil {
+		return getResult{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
@@ -164,43 +160,49 @@ func (s *S3Store) Get(ctx context.Context, algorithm, value string) (bundles [][
 	prefix := s.objectKey(key.Prefix())
 	listing, err := s.list(ctx, prefix)
 	if err != nil {
-		return nil, err
+		return getResult{key: key}, err
 	}
 
-	bundles, dropped, err = collectBundles(ctx, prefix, listing, s.limits, s.parallelism, s.observer, s.read)
-	return bundles, err
+	bundles, dropped, err := collectBundles(ctx, prefix, listing, s.limits, s.parallelism, s.observer, s.read)
+	return getResult{key: key, bundles: bundles, dropped: dropped}, err
 }
 
-// list returns every object under prefix. It stops as soon as the object
-// limit is passed, so junk under one digest cannot make the store page
-// through an unbounded listing.
-func (s *S3Store) list(ctx context.Context, prefix string) (listing []ObjectInfo, err error) {
+// list returns every object under prefix and reports the listing.
+func (s *S3Store) list(ctx context.Context, prefix string) ([]ObjectInfo, error) {
 	start := time.Now()
-	pages := 0
-	defer func() {
-		s.observer.ObserveList(ListEvent{Duration: time.Since(start), Pages: pages, Objects: len(listing), Err: err})
-	}()
+	listing, pages, err := s.listPages(ctx, prefix)
+	s.observer.ObserveList(ListEvent{Duration: time.Since(start), Pages: pages, Objects: len(listing), Err: err})
+	return listing, err
+}
 
-	var token *string
+// listPages pages through a prefix. It stops as soon as the object limit is
+// passed, so junk under one digest cannot make the store page through an
+// unbounded listing. It also returns how many list calls it made.
+func (s *S3Store) listPages(ctx context.Context, prefix string) ([]ObjectInfo, int, error) {
+	var (
+		listing []ObjectInfo
+		token   *string
+		pages   int
+	)
 	for {
-		page, listErr := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		page, err := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
 			Bucket:            aws.String(s.bucket),
 			Prefix:            aws.String(prefix),
 			ContinuationToken: token,
 		})
 		pages++
-		if listErr != nil {
-			return nil, fmt.Errorf("list %s: %w", s.location(prefix), listErr)
+		if err != nil {
+			return nil, pages, fmt.Errorf("list %s: %w", s.location(prefix), err)
 		}
 		for _, obj := range page.Contents {
 			listing = append(listing, ObjectInfo{Name: aws.ToString(obj.Key), Size: aws.ToInt64(obj.Size)})
 		}
 		if len(listing) > s.limits.MaxObjects || !aws.ToBool(page.IsTruncated) {
-			return listing, nil
+			return listing, pages, nil
 		}
 		token = page.NextContinuationToken
 		if token == nil {
-			return nil, fmt.Errorf("list %s: truncated page without a continuation token", s.location(prefix))
+			return nil, pages, fmt.Errorf("list %s: truncated page without a continuation token", s.location(prefix))
 		}
 	}
 }
@@ -247,14 +249,15 @@ func (s *S3Store) Put(ctx context.Context, bundle []byte, subjects []intoto.Subj
 	for _, key := range keys {
 		s3Key := s.objectKey(key.ObjectName(digest))
 		writeStart := time.Now()
-		etag, existed, attempts, putErr := s.putIfAbsent(ctx, s3Key, bundle, checksum)
+		written, putErr := s.putIfAbsent(ctx, s3Key, bundle, checksum)
 		s.observer.ObserveWrite(WriteEvent{
-			Key: key, Duration: time.Since(writeStart), Outcome: writeOutcome(existed, putErr), Attempts: attempts, Err: putErr,
+			Key: key, Duration: time.Since(writeStart), Outcome: writeOutcome(written.existed, putErr),
+			Attempts: written.attempts, Err: putErr,
 		})
 		if putErr != nil {
 			return nil, fmt.Errorf("write %s: %w", key, putErr)
 		}
-		id := etag
+		id := written.etag
 		if id == "" {
 			id = digest
 		}
@@ -262,24 +265,29 @@ func (s *S3Store) Put(ctx context.Context, bundle []byte, subjects []intoto.Subj
 			Key:      key,
 			Location: s.location(s3Key),
 			ID:       id,
-			Existed:  existed,
+			Existed:  written.existed,
 		})
 	}
 	result.Timestamp = time.Now()
 	return result, nil
 }
 
+// putOutcome is how one conditional write ended.
+type putOutcome struct {
+	etag     string
+	existed  bool
+	attempts int
+}
+
 // putIfAbsent writes data to key with If-None-Match: *. A 412 means the
 // object is already stored, which is success. A 409 means a concurrent
 // conditional write is in flight, so it tries again.
-func (s *S3Store) putIfAbsent(
-	ctx context.Context, key string, data []byte, checksum string,
-) (etag string, existed bool, attempts int, err error) {
+func (s *S3Store) putIfAbsent(ctx context.Context, key string, data []byte, checksum string) (putOutcome, error) {
 	for attempt := 1; ; attempt++ {
-		if err = ctx.Err(); err != nil {
-			return "", false, attempt - 1, err
+		if err := ctx.Err(); err != nil {
+			return putOutcome{attempts: attempt - 1}, err
 		}
-		out, putErr := s.client.PutObject(ctx, &s3.PutObjectInput{
+		out, err := s.client.PutObject(ctx, &s3.PutObjectInput{
 			Bucket:         aws.String(s.bucket),
 			Key:            aws.String(key),
 			Body:           bytes.NewReader(data),
@@ -288,15 +296,15 @@ func (s *S3Store) putIfAbsent(
 			IfNoneMatch:    aws.String("*"),
 		})
 		switch {
-		case putErr == nil:
-			return strings.Trim(aws.ToString(out.ETag), `"`), false, attempt, nil
-		case hasStatus(putErr, httpStatusPreconditionFailed) || hasErrorCode(putErr, "PreconditionFailed"):
-			return "", true, attempt, nil
-		case (hasStatus(putErr, httpStatusConflict) || hasErrorCode(putErr, "ConditionalRequestConflict")) &&
+		case err == nil:
+			return putOutcome{etag: strings.Trim(aws.ToString(out.ETag), `"`), attempts: attempt}, nil
+		case hasStatus(err, httpStatusPreconditionFailed) || hasErrorCode(err, "PreconditionFailed"):
+			return putOutcome{existed: true, attempts: attempt}, nil
+		case (hasStatus(err, httpStatusConflict) || hasErrorCode(err, "ConditionalRequestConflict")) &&
 			attempt < conditionalWriteAttempts:
 			continue
 		default:
-			return "", false, attempt, putErr
+			return putOutcome{attempts: attempt}, err
 		}
 	}
 }
