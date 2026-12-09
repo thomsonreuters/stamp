@@ -82,7 +82,6 @@ func (p *WorkflowPipeline) Execute(ctx context.Context) error {
 	// Build the destinations before any attestor runs, so a bad bucket name or
 	// setting fails the job at once, not after the signing work is done.
 	if err := p.prepareDestinations(wf, workflowOverlay); err != nil {
-		p.logger.ErrorContext(ctx, "destination setup failed", "error", err)
 		return pkgerrors.WrapPipeline(err, "destinations", p.name).
 			Suggest(
 				"Check the workflow's destinations: type and config",
