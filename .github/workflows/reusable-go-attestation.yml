@@ -1,0 +1,328 @@
+# Copyright 2026 Thomson Reuters
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Reusable Go attestation
+
+on:
+  workflow_call:
+    inputs:
+      build-config:
+        description: "Path to the build spec (.slsa-goreleaser.yml) in the calling repository."
+        required: false
+        type: string
+        default: ".slsa-goreleaser.yml"
+      stamp-version:
+        description: >-
+          stamp CLI release to install, for example 1.0.1 or v1.0.1.
+          Pinned by default. Pass "latest" to opt in to the newest release.
+        required: false
+        type: string
+        default: "1.0.1"
+      upload-to-rekor:
+        description: >-
+          Rekor upload mode: "auto" (upload for keyless signing, skip for
+          key-based signing), "true", or "false".
+        required: false
+        type: string
+        default: "auto"
+      tuf-url:
+        description: "TUF repository URL. Empty uses stamp's default, the public Sigstore TUF repository."
+        required: false
+        type: string
+        default: ""
+      artifact-name:
+        description: "Name of the workflow artifact that holds the Sigstore bundle."
+        required: false
+        type: string
+        default: "go-provenance"
+    secrets:
+      SIGNING_KEY:
+        description: "PEM-encoded private key. When unset, keyless signing (Fulcio + GitHub OIDC) is used."
+        required: false
+      SIGNING_KEY_PUBLIC:
+        description: "PEM-encoded public key. Required for key-based signing with a Rekor upload; also used to verify the bundle."
+        required: false
+      SIGNING_KEY_PASSWORD:
+        description: "Password for an encrypted SIGNING_KEY."
+        required: false
+    outputs:
+      artifact-name:
+        description: "Name of the uploaded artifact holding the Sigstore bundle."
+        value: ${{ jobs.attest.outputs.artifact-name }}
+      subject-digest:
+        description: "Digest of the built binary (the in-toto subject), as sha256:<hex>."
+        value: ${{ jobs.attest.outputs.subject-digest }}
+      rekor-log-index:
+        description: "Rekor log index of the uploaded entry. Empty when no Rekor upload happened."
+        value: ${{ jobs.attest.outputs.rekor-log-index }}
+
+permissions:
+  contents: read
+
+jobs:
+  attest:
+    name: Build and attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      artifact-name: ${{ inputs.artifact-name }}
+      subject-digest: ${{ steps.generate.outputs.subject-digest }}
+      rekor-log-index: ${{ steps.generate.outputs.rekor-log-index }}
+    steps:
+      - name: Checkout calling repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install stamp (checksum verified)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAMP_VERSION: ${{ inputs.stamp-version }}
+        run: |
+          set -euo pipefail
+
+          if [ "$STAMP_VERSION" = "latest" ]; then
+            lookup="https://api.github.com/repos/thomsonreuters/stamp/releases/latest"
+          elif [[ "$STAMP_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            lookup="https://api.github.com/repos/thomsonreuters/stamp/releases/tags/v${STAMP_VERSION#v}"
+          else
+            echo "::error::stamp-version must look like 1.2.3, v1.2.3 or latest, got: ${STAMP_VERSION}"
+            exit 1
+          fi
+
+          # Authenticated with the workflow token to avoid anonymous rate limits.
+          tag=$(curl -fsSL \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "$lookup" | jq -r '.tag_name // empty')
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::could not resolve a stamp release for '${STAMP_VERSION}' (got tag: '${tag}')"
+            exit 1
+          fi
+          version="${tag#v}"
+
+          work="${RUNNER_TEMP}/stamp-install"
+          mkdir -p "$work"
+          cd "$work"
+
+          archive="stamp_${version}_linux_amd64.tar.gz"
+          checksums="stamp_${version}_checksums.txt"
+          base="https://github.com/thomsonreuters/stamp/releases/download/${tag}"
+          curl -fsSL -o "$archive" "${base}/${archive}"
+          curl -fsSL -o "$checksums" "${base}/${checksums}"
+
+          # Require exactly one well-formed checksum line for the archive.
+          want=$(awk -v f="$archive" '{n=$2; sub(/^\*/, "", n); if (n == f) print $1}' "$checksums")
+          if [ "$(printf '%s\n' "$want" | grep -c .)" -ne 1 ] || [[ ! "$want" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::expected exactly one valid sha256 for ${archive} in ${checksums}"
+            exit 1
+          fi
+          got=$(sha256sum "$archive" | cut -d' ' -f1)
+          if [ "$got" != "$want" ]; then
+            echo "::error::checksum mismatch for ${archive}: expected ${want}, got ${got}"
+            exit 1
+          fi
+          echo "${archive}: checksum OK (${got})"
+
+          tar -xzf "$archive" stamp
+          chmod 0755 stamp
+          echo "$work" >> "$GITHUB_PATH"
+
+      - name: Show stamp version
+        run: stamp --version
+
+      - name: Set up signing key
+        id: key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_KEY_PUBLIC: ${{ secrets.SIGNING_KEY_PUBLIC }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGNING_KEY}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Signing mode: keyless (Fulcio + GitHub OIDC)"
+            exit 0
+          fi
+
+          # umask 077 so the files are never readable by others, even briefly.
+          umask 077
+          printf '%s' "${SIGNING_KEY}" > "${RUNNER_TEMP}/signing-key.pem"
+          chmod 600 "${RUNNER_TEMP}/signing-key.pem"
+          {
+            echo "configured=true"
+            echo "key-path=${RUNNER_TEMP}/signing-key.pem"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ -n "${SIGNING_KEY_PUBLIC}" ]; then
+            printf '%s' "${SIGNING_KEY_PUBLIC}" > "${RUNNER_TEMP}/signing-key.pub"
+            chmod 600 "${RUNNER_TEMP}/signing-key.pub"
+            echo "public-key-path=${RUNNER_TEMP}/signing-key.pub" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "${SIGNING_KEY_PASSWORD}" ]; then
+            printf '%s' "${SIGNING_KEY_PASSWORD}" > "${RUNNER_TEMP}/signing-key.pwd"
+            chmod 600 "${RUNNER_TEMP}/signing-key.pwd"
+            echo "password-file-path=${RUNNER_TEMP}/signing-key.pwd" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Signing mode: key-based"
+
+      - name: Decide Rekor upload
+        id: rekor
+        env:
+          UPLOAD_MODE: ${{ inputs.upload-to-rekor }}
+          KEY_CONFIGURED: ${{ steps.key.outputs.configured }}
+          PUBLIC_KEY_PATH: ${{ steps.key.outputs.public-key-path }}
+        run: |
+          set -euo pipefail
+          case "${UPLOAD_MODE}" in
+            true)  upload=true;  reason="explicit opt-in" ;;
+            false) upload=false; reason="explicit opt-out" ;;
+            auto)
+              if [ "${KEY_CONFIGURED}" = "true" ]; then
+                upload=false; reason="auto: key-based signing"
+              else
+                upload=true;  reason="auto: keyless signing"
+              fi
+              ;;
+            *)
+              echo "::error::upload-to-rekor must be auto, true or false, got: ${UPLOAD_MODE}"
+              exit 1
+              ;;
+          esac
+          if [ "${upload}" = "true" ] && [ "${KEY_CONFIGURED}" = "true" ] && [ -z "${PUBLIC_KEY_PATH}" ]; then
+            echo "::error::a Rekor upload with key-based signing needs the SIGNING_KEY_PUBLIC secret"
+            exit 1
+          fi
+          if [ "${upload}" = "false" ] && [ "${KEY_CONFIGURED}" != "true" ]; then
+            echo "::warning::keyless signing without a Rekor upload leaves the short-lived certificate without a transparency-log timestamp"
+          fi
+          echo "upload=${upload}" >> "$GITHUB_OUTPUT"
+          echo "Rekor upload: ${upload} (${reason})"
+
+      - name: Build and generate provenance
+        id: generate
+        env:
+          BUILD_CONFIG: ${{ inputs.build-config }}
+          TUF_URL: ${{ inputs.tuf-url }}
+          REKOR_UPLOAD: ${{ steps.rekor.outputs.upload }}
+          KEY_CONFIGURED: ${{ steps.key.outputs.configured }}
+          KEY_PATH: ${{ steps.key.outputs.key-path }}
+          PUBLIC_KEY_PATH: ${{ steps.key.outputs.public-key-path }}
+          PASSWORD_FILE: ${{ steps.key.outputs.password-file-path }}
+        run: |
+          set -euo pipefail
+
+          # ${attestor} and ${id} are stamp template placeholders, not shell variables.
+          # shellcheck disable=SC2016
+          args=(run --attestor go-builder
+            --set "build-config=${BUILD_CONFIG}"
+            --persist --template './attestations/${attestor}/${id}.sigstore.json')
+
+          if [ -n "${TUF_URL}" ]; then
+            args+=(--tuf-url "${TUF_URL}")
+          fi
+
+          if [ "${KEY_CONFIGURED}" = "true" ]; then
+            args+=(--signer key --private-key "${KEY_PATH}")
+            if [ -n "${PUBLIC_KEY_PATH}" ]; then
+              args+=(--public-key "${PUBLIC_KEY_PATH}")
+            fi
+            if [ -n "${PASSWORD_FILE}" ]; then
+              args+=(--password-file "${PASSWORD_FILE}")
+            fi
+          else
+            args+=(--signer fulcio --github)
+          fi
+
+          if [ "${REKOR_UPLOAD}" = "true" ]; then
+            args+=(--rekor --rekor-upload individual)
+          fi
+
+          stamp "${args[@]}"
+
+          bundle=$(find attestations -name '*.sigstore.json' -type f -print -quit)
+          if [ -z "${bundle}" ]; then
+            echo "::error::stamp run did not write a Sigstore bundle under attestations/"
+            exit 1
+          fi
+          echo "bundle=${bundle}" >> "$GITHUB_OUTPUT"
+
+          # The in-toto subject is inside the DSSE payload of the bundle.
+          sha=$(jq -r '.dsseEnvelope.payload' "${bundle}" | base64 -d | jq -r '.subject[0].digest.sha256 // empty')
+          if [[ ! "${sha}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::could not read the subject sha256 from ${bundle}"
+            exit 1
+          fi
+          echo "subject-digest=sha256:${sha}" >> "$GITHUB_OUTPUT"
+
+          if [ "${REKOR_UPLOAD}" = "true" ]; then
+            index=$(jq -r '.verificationMaterial.tlogEntries[0].logIndex // empty' "${bundle}")
+            echo "rekor-log-index=${index}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify bundle
+        env:
+          BUNDLE: ${{ steps.generate.outputs.bundle }}
+          TUF_URL: ${{ inputs.tuf-url }}
+          REKOR_UPLOAD: ${{ steps.rekor.outputs.upload }}
+          KEY_CONFIGURED: ${{ steps.key.outputs.configured }}
+          PUBLIC_KEY_PATH: ${{ steps.key.outputs.public-key-path }}
+        run: |
+          set -euo pipefail
+          args=(verify "${BUNDLE}")
+          if [ -n "${TUF_URL}" ]; then
+            args+=(--tuf-url "${TUF_URL}")
+          fi
+          if [ "${REKOR_UPLOAD}" = "true" ]; then
+            args+=(--rekor)
+          fi
+
+          if [ "${KEY_CONFIGURED}" = "true" ]; then
+            if [ -z "${PUBLIC_KEY_PATH}" ]; then
+              echo "::notice::skipping verification: set SIGNING_KEY_PUBLIC to verify key-signed bundles in the workflow"
+              exit 0
+            fi
+            args+=(--public-key "${PUBLIC_KEY_PATH}")
+          else
+            # Callers pin the exact workflow identity with --expected-san; see the how-to.
+            args+=(--expected-issuer https://token.actions.githubusercontent.com)
+          fi
+          stamp "${args[@]}"
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: attestations/
+          if-no-files-found: error
+
+      - name: Shred signing key files
+        if: always()
+        run: |
+          for f in "${RUNNER_TEMP}/signing-key.pem" "${RUNNER_TEMP}/signing-key.pwd" "${RUNNER_TEMP}/signing-key.pub"; do
+            if [ -f "$f" ]; then
+              shred -fz "$f" 2>/dev/null || true
+              rm -f "$f"
+            fi
+          done
