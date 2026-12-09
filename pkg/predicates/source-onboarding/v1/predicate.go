@@ -23,18 +23,22 @@ import (
 	"time"
 
 	"github.com/invopop/jsonschema"
+	"github.com/thomsonreuters/stamp/pkg/predicates/sourcecommon"
 )
 
 const (
 	// PredicateURI is the externally defined source-onboarding predicate URI.
 	PredicateURI = "https://attestations.thomsonreuters.com/source-onboarding/v1"
 
-	Tier1Protected = "tier1-protected"
-	Tier2          = "tier2"
-	Untiered       = "untiered"
+	Tier1Protected = sourcecommon.Tier1Protected
+	Tier2          = sourcecommon.Tier2
+	Untiered       = sourcecommon.Untiered
 
 	ContinuityFromThisRevisionForward = "from-this-revision-forward"
 )
+
+// BypassActor aliases the shared source-attestation bypass grant model.
+type BypassActor = sourcecommon.BypassActor
 
 var repositoryPattern = regexp.MustCompile(`^[^/]+/[^/]+$`)
 var branchPattern = regexp.MustCompile(`^refs/heads/.+$`)
@@ -56,15 +60,6 @@ type Predicate struct {
 	Continuity              string        `json:"continuity"                  jsonschema:"required"                                               jsonschema_extras:"const=from-this-revision-forward"`
 	Reonboarding            *bool         `json:"reonboarding,omitempty"`
 	IncidentReference       string        `json:"incidentReference,omitempty" jsonschema:"minLength=1"`
-}
-
-// BypassActor identifies an actor allowed to bypass branch controls. Actor IDs
-// are platform IDs, and scopes and modes preserve the observed bypass grant.
-type BypassActor struct {
-	ActorType    string   `json:"actorType"    jsonschema:"required,minLength=1"`
-	ActorID      string   `json:"actorID"      jsonschema:"required,minLength=1"`
-	BypassModes  []string `json:"bypassModes"  jsonschema:"required,minItems=1,minLength=1"`
-	BypassScopes []string `json:"bypassScopes" jsonschema:"required,minItems=1,minLength=1"`
 }
 
 // Validate checks required fields and invariants not expressible in JSON

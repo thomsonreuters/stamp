@@ -36,6 +36,14 @@ actors are allowed. Each bypass entry must preserve enough detail to identify
 who can bypass which controls; unresolved or unsupported entries must not be
 silently omitted.
 
+The shared `pkg/predicates/sourcecommon` package owns the typed control model
+and tier derivation used by source-onboarding and source-provenance. The
+rulesets reader in `pkg/clients/github` accepts full ruleset objects that the
+caller has already established as active and applicable to the branch. A
+`bypassScopes` value of `ruleset:<id>` identifies the ruleset that supplied the
+grant; it is provenance, not a decision about which individual controls the
+grant bypasses.
+
 - Include optional re-genesis fields only as a consistent pair: both absent on
   first onboarding, or `reonboarding: true` with a non-empty incident reference
   on re-genesis. Reject `reonboarding: false` paired with an incident reference,
@@ -61,6 +69,11 @@ silently omitted.
   as `tier1-protected`. Record all entries even when they cause a downgrade.
   Only explicitly identified individual user actors are considered narrow;
   group, role, organization, and unknown actor kinds are broad.
+- The current source-onboarding tier implementation preserves its existing
+  actor-kind classification and does not interpret bypass modes/scopes. The
+  precise modes/scopes taxonomy is deferred to a later changeset; until then,
+  this implementation must not claim that it resolves the full effective
+  bypass scope.
 - Do not emit a strong-tier assertion when any required setting or bypass
   evidence is missing, unsupported, or inconsistent. Surface the
   repository/branch failure so the central producer can retry safely.

@@ -18,66 +18,28 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/thomsonreuters/stamp/pkg/intoto"
+	"github.com/thomsonreuters/stamp/pkg/predicates/sourcecommon"
 )
 
 // BypassActorUser is the canonical actor kind for an individually identified
 // user; other actor kinds are conservatively classified as broad.
-const BypassActorUser = "user"
+const BypassActorUser = sourcecommon.BypassActorUser
 
 var (
-	ErrIncompleteControls = errors.New("source-onboarding: control evidence is incomplete")
+	ErrIncompleteControls = sourcecommon.ErrIncompleteControls
 	ErrInvalidCommit      = errors.New("source-onboarding: invalid branch-tip gitCommit digest")
 	ErrTierMismatch       = errors.New("source-onboarding: predicate tier does not match observed controls")
 )
 
-// ObservedControls is a complete, single-observation snapshot of branch controls.
-type ObservedControls struct {
-	RequiredApprovals       int
-	RequiresCodeownerReview bool
-	LinearHistory           bool
-	DismissStaleApprovals   bool
-	RestrictsForcePush      bool
-	BypassActors            []BypassActor
-	EvidenceComplete        bool
-}
+// ObservedControls aliases the source-attestation-wide controls model.
+type ObservedControls = sourcecommon.ObservedControls
 
-// DeriveTier classifies a complete control snapshot. Explicit individual user
-// bypass actors are narrow; group, role, organization, and unknown actor kinds
-// are conservatively considered broad.
+// DeriveTier retains the onboarding package API while using the shared source
+// controls policy.
 func DeriveTier(controls ObservedControls) (string, error) {
-	if !controls.EvidenceComplete || controls.BypassActors == nil {
-		return "", ErrIncompleteControls
-	}
-	if controls.RequiredApprovals < 0 {
-		return "", errors.New("source-onboarding: requiredApprovals must be non-negative")
-	}
-	for i, actor := range controls.BypassActors {
-		if strings.TrimSpace(actor.ActorType) == "" || strings.TrimSpace(actor.ActorID) == "" {
-			return "", fmt.Errorf("source-onboarding: bypass actor %d must include actor type and ID", i)
-		}
-		if err := validateStringList(actor.BypassModes); err != nil {
-			return "", fmt.Errorf("source-onboarding: bypass actor %d modes: %w", i, err)
-		}
-		if err := validateStringList(actor.BypassScopes); err != nil {
-			return "", fmt.Errorf("source-onboarding: bypass actor %d scopes: %w", i, err)
-		}
-	}
-
-	if controls.RequiredApprovals == 0 {
-		return Untiered, nil
-	}
-	if controls.RequiredApprovals >= 2 &&
-		controls.RequiresCodeownerReview &&
-		controls.LinearHistory &&
-		controls.DismissStaleApprovals &&
-		controls.RestrictsForcePush &&
-		!hasBroadBypassActor(controls.BypassActors) {
-		return Tier1Protected, nil
-	}
-	return Tier2, nil
+	return sourcecommon.DeriveTier(controls)
 }
 
 // BuildStatement binds the predicate to the observed branch-tip commit and
@@ -89,7 +51,7 @@ func BuildStatement(predicate Predicate, branchTipCommit string) (*intoto.Statem
 	if !validGitCommitDigest(branchTipCommit) {
 		return nil, ErrInvalidCommit
 	}
-	derivedTier, err := DeriveTier(ObservedControls{
+	derivedTier, err := sourcecommon.DeriveTier(ObservedControls{
 		RequiredApprovals:       predicate.RequiredApprovals,
 		RequiresCodeownerReview: predicate.RequiresCodeownerReview,
 		LinearHistory:           predicate.LinearHistory,
@@ -114,15 +76,6 @@ func BuildStatement(predicate Predicate, branchTipCommit string) (*intoto.Statem
 		return nil, fmt.Errorf("source-onboarding: create statement: %w", err)
 	}
 	return statement, nil
-}
-
-func hasBroadBypassActor(actors []BypassActor) bool {
-	for _, actor := range actors {
-		if strings.ToLower(strings.TrimSpace(actor.ActorType)) != BypassActorUser {
-			return true
-		}
-	}
-	return false
 }
 
 func validGitCommitDigest(digest string) bool {
