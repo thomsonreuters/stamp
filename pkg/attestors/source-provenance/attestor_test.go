@@ -178,15 +178,17 @@ func TestLoadPredecessorRejectsMalformedOrUnsupportedStatements(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := loadPredecessor(writePredecessor(t, tt.data))
+			predecessor, err := loadPredecessor(writePredecessor(t, tt.data))
 			require.ErrorIs(t, err, ErrInvalidPredecessor)
+			require.Nil(t, predecessor)
 		})
 	}
 
 	t.Run("missing file", func(t *testing.T) {
-		_, err := loadPredecessor(filepath.Join(t.TempDir(), "missing.json"))
+		predecessor, err := loadPredecessor(filepath.Join(t.TempDir(), "missing.json"))
 		require.ErrorIs(t, err, ErrInvalidPredecessor)
 		assert.Contains(t, err.Error(), "reading statement file")
+		require.Nil(t, predecessor)
 	})
 }
 
@@ -243,16 +245,39 @@ func TestAttestorBuildsPredicateFromSnapshotAndPredecessor(t *testing.T) {
 	client.On("GetPullRequest", ctx, snapshotOptions.Owner, snapshotOptions.Repository, snapshotOptions.PullRequest).
 		Return(pullRequest, nil).Once()
 	client.On("ListPullRequestReviews", ctx, snapshotOptions.Owner, snapshotOptions.Repository, snapshotOptions.PullRequest).
-		Return([]github.Object{}, nil).Once()
+		Return([]github.Object{
+			{"id": int64(1), "state": "APPROVED", "submitted_at": "2026-12-01T10:00:00Z",
+				"user": map[string]any{"id": int64(21)}},
+			{"id": int64(2), "state": "APPROVED", "submitted_at": "2026-12-01T10:01:00Z",
+				"user": map[string]any{"id": int64(22)}},
+		}, nil).Once()
 	client.On("ListIssueTimeline", ctx, snapshotOptions.Owner, snapshotOptions.Repository, snapshotOptions.PullRequest).
 		Return([]github.Object{}, nil).Once()
 	client.On("GetCommit", ctx, snapshotOptions.Owner, snapshotOptions.Repository, strings.Repeat("c", 40)).
 		Return(commit, nil).Once()
-	client.On("ListRulesets", ctx, snapshotOptions.Owner, snapshotOptions.Repository).Return([]github.Object{}, nil).Once()
+	client.On("ListRulesets", ctx, snapshotOptions.Owner, snapshotOptions.Repository).
+		Return([]github.Object{{"id": int64(7)}}, nil).Once()
+	client.On("GetRuleset", ctx, snapshotOptions.Owner, snapshotOptions.Repository, int64(7)).
+		Return(github.Object{
+			"id":          int64(7),
+			"target":      "branch",
+			"enforcement": "active",
+			"conditions": map[string]any{"ref_name": map[string]any{
+				"include": []any{"refs/heads/main"},
+				"exclude": []any{},
+			}},
+			"rules": []any{map[string]any{
+				"type": "pull_request",
+				"parameters": map[string]any{
+					"required_approving_review_count": int64(2),
+				},
+			}},
+		}, nil).Once()
 	client.On("ListRuleSuites", ctx, snapshotOptions.Owner, snapshotOptions.Repository, "refs/heads/main").
 		Return([]github.Object(nil), &github.APIError{Method: http.MethodGet, Path: "/rule-suites", StatusCode: http.StatusNotFound}).Once()
 
-	predecessor, err := loadPredecessor(writePredecessor(t, onboardingStatement(t, "acme/widget", "refs/heads/main")))
+	predecessor, err := loadPredecessor(writePredecessor(t,
+		onboardingStatementWithApprovals(t, "acme/widget", "refs/heads/main", 3)))
 	require.NoError(t, err)
 	a := &Attestor{
 		logger:      logger.NewNoop(),
@@ -275,24 +300,32 @@ func TestAttestorBuildsPredicateFromSnapshotAndPredecessor(t *testing.T) {
 	assert.Equal(t, "refs/heads/main", predicate.MergedRevision.Ref)
 	assert.Equal(t, strings.Repeat("c", 40), predicate.MergedRevision.Digest["gitCommit"])
 	assert.Equal(t, sourcecommon.ControlTierTier2, predicate.ClaimedTier)
-	assert.Equal(t, 2, predicate.ClaimedRequiredApprovals)
-	assert.Equal(t, 0, predicate.ActualApprovals)
+	assert.Equal(t, 3, predicate.ClaimedRequiredApprovals)
+	assert.Equal(t, 2, predicate.ObservedRequiredApprovals)
+	assert.Equal(t, 2, predicate.ObservedControls.RequiredApprovals)
+	assert.Equal(t, 2, predicate.ActualApprovals)
 	require.Len(t, predicate.ReviewedParentRevisions, 1)
 	assert.Equal(t, map[string]string{"gitCommit": strings.Repeat("b", 40)},
 		predicate.ReviewedParentRevisions[0].Digest)
 	require.Len(t, a.Subjects(nil), 1)
 	assert.Equal(t, "https://github.com/acme/widget@refs/heads/main", a.Subjects(nil)[0].Name)
 	assert.Equal(t, predicate.MergedRevision.Digest, a.Subjects(nil)[0].Digest)
+	client.AssertNumberOfCalls(t, "GetCommit", 1)
 	client.AssertExpectations(t)
 }
 
 func onboardingStatement(t *testing.T, repository, branch string) []byte {
 	t.Helper()
+	return onboardingStatementWithApprovals(t, repository, branch, 2)
+}
+
+func onboardingStatementWithApprovals(t *testing.T, repository, branch string, requiredApprovals int) []byte {
+	t.Helper()
 	predicate := onboarding.Predicate{
 		Repository:        repository,
 		Branch:            branch,
 		OnboardingTime:    time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
-		RequiredApprovals: 2,
+		RequiredApprovals: requiredApprovals,
 		BypassActors:      []onboarding.BypassActor{},
 		Tier:              onboarding.Tier2,
 		Continuity:        onboarding.ContinuityFromThisRevisionForward,

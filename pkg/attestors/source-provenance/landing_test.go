@@ -15,6 +15,9 @@
 package sourceprovenance
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,8 +25,59 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thomsonreuters/stamp/pkg/attestors/githubsource"
 	"github.com/thomsonreuters/stamp/pkg/clients/github"
+	prpredicate "github.com/thomsonreuters/stamp/pkg/predicates/pr-review/v1"
 	sourcepredicate "github.com/thomsonreuters/stamp/pkg/predicates/source-provenance/v1"
 )
+
+func TestLandingStrategiesFromFixtures(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "landing_methods.json"))
+	require.NoError(t, err)
+	var fixtures []struct {
+		Name              string   `json:"name"`
+		LandingKind       string   `json:"landingKind"`
+		HeadSHA           string   `json:"headSHA"`
+		LandedSHA         string   `json:"landedSHA"`
+		PullRequestNumber int64    `json:"pullRequestNumber"`
+		Parents           []string `json:"parents"`
+		CommitMessage     string   `json:"commitMessage"`
+		ExpectedStrategy  string   `json:"expectedStrategy"`
+		ExpectedError     string   `json:"expectedError"`
+	}
+	require.NoError(t, json.Unmarshal(data, &fixtures))
+	require.Len(t, fixtures, 3)
+
+	for _, fixture := range fixtures {
+		t.Run(fixture.Name, func(t *testing.T) {
+			snapshot := landingSnapshot(fixture.CommitMessage, fixture.Parents)
+			snapshot.HeadSHA = fixture.HeadSHA
+			snapshot.LandedSHA = fixture.LandedSHA
+			snapshot.PullRequestNumber = fixture.PullRequestNumber
+			snapshot.PullRequest["number"] = fixture.PullRequestNumber
+			head, ok := snapshot.PullRequest["head"].(map[string]any)
+			require.True(t, ok)
+			head["sha"] = fixture.HeadSHA
+			snapshot.Commit["sha"] = fixture.LandedSHA
+
+			sharedStrategy := prpredicate.LandingMethod(
+				len(fixture.Parents),
+				fixture.LandedSHA,
+				fixture.HeadSHA,
+				fixture.PullRequestNumber,
+				func() string { return fixture.CommitMessage },
+			)
+			assert.Equal(t, fixture.ExpectedStrategy, sharedStrategy)
+
+			strategy, _, err := deriveLanding(snapshot, landingKind(fixture.LandingKind))
+			if fixture.ExpectedError == "identity-landing" {
+				require.ErrorIs(t, err, ErrIdentityLanding)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, fixture.ExpectedStrategy, strategy)
+			assert.Equal(t, sharedStrategy, strategy)
+		})
+	}
+}
 
 func TestDeriveLanding_ParentShapes(t *testing.T) {
 	t.Run("promotion contains only reviewed head", func(t *testing.T) {
