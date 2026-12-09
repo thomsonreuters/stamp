@@ -74,10 +74,11 @@ func get(t *testing.T, s store.Store, algorithm, value string) [][]byte {
 	return bundles
 }
 
-// Run runs the contract suite against h.
-func Run(t *testing.T, h Harness) {
-	t.Helper()
-	cases := map[string]func(*testing.T, Harness){
+// cases lists every contract case by name. A case function that is not listed
+// here never runs, so TestEveryCaseIsRegistered checks the list against the
+// source.
+func cases() map[string]func(*testing.T, Harness) {
+	return map[string]func(*testing.T, Harness){
 		"RoundTripIsVerbatim":           roundTripIsVerbatim,
 		"RepeatedPutIsNoOp":             repeatedPutIsNoOp,
 		"MultiSubjectReadableUnderEach": multiSubjectReadableUnderEach,
@@ -99,7 +100,12 @@ func Run(t *testing.T, h Harness) {
 		"ObserverSeesInvalidKey":        observerSeesInvalidKey,
 		"CountersTotals":                countersTotals,
 	}
-	for name, fn := range cases {
+}
+
+// Run runs the contract suite against h.
+func Run(t *testing.T, h Harness) {
+	t.Helper()
+	for name, fn := range cases() {
 		t.Run(name, func(t *testing.T) { fn(t, h) })
 	}
 }
