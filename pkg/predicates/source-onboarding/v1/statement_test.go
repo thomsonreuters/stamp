@@ -144,6 +144,26 @@ func TestDeriveTier_RejectsInvalidObservation(t *testing.T) {
 	}
 }
 
+func TestValidGitCommitDigest(t *testing.T) {
+	tests := []struct {
+		name   string
+		digest string
+		want   bool
+	}{
+		{name: "40-character digest", digest: strings.Repeat("a", 40), want: true},
+		{name: "64-character digest", digest: strings.Repeat("b", 64), want: true},
+		{name: "uppercase hexadecimal", digest: strings.Repeat("A", 40), want: true},
+		{name: "unsupported length", digest: strings.Repeat("a", 41), want: false},
+		{name: "non-hexadecimal characters", digest: strings.Repeat("g", 40), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, validGitCommitDigest(tt.digest))
+		})
+	}
+}
+
 func TestBuildStatement_UsesCurrentBranchTip(t *testing.T) {
 	predicate := tier1Predicate()
 	tip := strings.Repeat("a", 39) + "b"
