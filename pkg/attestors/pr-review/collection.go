@@ -15,209 +15,69 @@
 package prreview
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/thomsonreuters/stamp/pkg/attestors/githubsource"
 	"github.com/thomsonreuters/stamp/pkg/clients/github"
 	"golang.org/x/sync/errgroup"
 )
 
 // evidence holds the raw GitHub responses the predicate is derived from.
 type evidence struct {
-	collectedAt time.Time
-	repository  github.Object
-	pullRequest github.Object
-	reviews     []github.Object
-	timeline    []github.Object
-	commit      github.Object
-	// rulesets holds the full rulesets that apply to the base branch, sorted by ID.
-	rulesets []github.Object
-	teams    map[int64]github.Object
-	users    map[int64]github.Object
-	// ruleSuites holds the suites for the landed commit; nil when ruleSuitesStatus is set.
+	collectedAt      time.Time
+	repository       github.Object
+	pullRequest      github.Object
+	reviews          []github.Object
+	timeline         []github.Object
+	commit           github.Object
+	rulesets         []github.Object
+	teams            map[int64]github.Object
+	users            map[int64]github.Object
 	ruleSuites       []github.Object
 	ruleSuitesStatus int
 }
 
-// pullRequestRule is one pull_request rule within an applicable ruleset.
-type pullRequestRule struct {
-	ruleset    github.Object
-	src        string
-	parameters github.Object
-}
-
-// collect calls the GitHub REST API in dependency order, running independent calls in parallel.
+// collect uses the shared source collector, then resolves the named reviewers
+// required only by the pr-review predicate.
 func (a *Attestor) collect(ctx context.Context) (*evidence, error) {
-	ev := &evidence{collectedAt: a.now().UTC()}
-	owner, repo, number := a.config.Owner, a.config.Repo, a.config.PullRequest
-
-	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() error {
-		var err error
-		ev.repository, err = a.client.GetRepository(gctx, owner, repo)
-		return wrapCall(err, "get repository")
+	snapshot, err := githubsource.Collect(ctx, a.client, githubsource.Options{
+		Owner:       a.config.Owner,
+		Repository:  a.config.Repo,
+		PullRequest: a.config.PullRequest,
+		Now:         a.now,
+		Logger:      a.logger,
 	})
-	g.Go(func() error {
-		var err error
-		ev.pullRequest, err = a.client.GetPullRequest(gctx, owner, repo, number)
-		return wrapCall(err, "get pull request")
-	})
-	g.Go(func() error {
-		var err error
-		ev.reviews, err = a.client.ListPullRequestReviews(gctx, owner, repo, number)
-		return wrapCall(err, "list reviews")
-	})
-	g.Go(func() error {
-		var err error
-		ev.timeline, err = a.client.ListIssueTimeline(gctx, owner, repo, number)
-		return wrapCall(err, "list timeline")
-	})
-	if err := g.Wait(); err != nil {
+	if err != nil {
 		return nil, err
 	}
 
-	r := &fieldReader{}
-	merged := r.boolean(ev.pullRequest, "pull_request", "merged")
-	if r.err != nil {
-		return nil, r.err
+	ev := &evidence{
+		collectedAt:      snapshot.CollectedAt,
+		repository:       snapshot.Repository,
+		pullRequest:      snapshot.PullRequest,
+		reviews:          snapshot.Reviews,
+		timeline:         snapshot.Timeline,
+		commit:           snapshot.Commit,
+		rulesets:         snapshot.Rulesets,
+		teams:            make(map[int64]github.Object),
+		users:            make(map[int64]github.Object),
+		ruleSuites:       snapshot.RuleSuites,
+		ruleSuitesStatus: snapshot.RuleSuitesStatus,
 	}
-	if !merged {
-		return nil, fmt.Errorf("%w: %s#%d", ErrNotMerged, a.config.Repository, number)
-	}
-	landedSHA := r.str(ev.pullRequest, "pull_request", "merge_commit_sha")
-	baseRef := r.str(r.object(ev.pullRequest, "pull_request", "base"), "pull_request.base", "ref")
-	defaultBranch := r.str(ev.repository, "repository", "default_branch")
-	orgID := r.integer(r.object(ev.repository, "repository", "owner"), "repository.owner", "id")
-	if r.err != nil {
-		return nil, r.err
-	}
-
-	g, gctx = errgroup.WithContext(ctx)
-	g.Go(func() error {
-		var err error
-		ev.commit, err = a.client.GetCommit(gctx, owner, repo, landedSHA)
-		return wrapCall(err, "get landed commit")
-	})
-	g.Go(func() error {
-		var err error
-		ev.rulesets, err = a.applicableRulesets(gctx, baseRef, defaultBranch)
-		return err
-	})
-	g.Go(func() error {
-		return a.collectRuleSuites(gctx, ev, baseRef, landedSHA)
-	})
-	if err := g.Wait(); err != nil {
-		return nil, err
-	}
-
-	if err := a.resolveReviewers(ctx, ev, orgID); err != nil {
+	if err := a.resolveReviewers(ctx, ev, snapshot.OrganizationID); err != nil {
 		return nil, err
 	}
 	return ev, nil
 }
 
-// applicableRulesets fetches every ruleset by ID and keeps active branch rulesets that target baseRef.
-func (a *Attestor) applicableRulesets(ctx context.Context, baseRef, defaultBranch string) ([]github.Object, error) {
-	summaries, err := a.client.ListRulesets(ctx, a.config.Owner, a.config.Repo)
-	if err != nil {
-		return nil, wrapCall(err, "list rulesets")
-	}
-
-	r := &fieldReader{}
-	ids := make([]int64, 0, len(summaries))
-	for i, summary := range summaries {
-		ids = append(ids, r.integer(summary, fmt.Sprintf("rulesets[%d]", i), "id"))
-	}
-	if r.err != nil {
-		return nil, r.err
-	}
-
-	full := make([]github.Object, len(ids))
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(maxConcurrentRequests)
-	for i, rulesetID := range ids {
-		g.Go(func() error {
-			var err error
-			full[i], err = a.client.GetRuleset(gctx, a.config.Owner, a.config.Repo, rulesetID)
-			return wrapCall(err, fmt.Sprintf("get ruleset %d", rulesetID))
-		})
-	}
-	if err := g.Wait(); err != nil {
-		return nil, err
-	}
-
-	applicable := make([]github.Object, 0, len(full))
-	for i, ruleset := range full {
-		if rulesetApplies(r, ruleset, fmt.Sprintf("ruleset[%d]", ids[i]), baseRef, defaultBranch) {
-			applicable = append(applicable, ruleset)
-		}
-	}
-	if r.err != nil {
-		return nil, r.err
-	}
-
-	slices.SortStableFunc(applicable, func(x, y github.Object) int {
-		xi, _ := toInt64(x["id"])
-		yi, _ := toInt64(y["id"])
-		return cmp.Compare(xi, yi)
-	})
-	return applicable, nil
-}
-
-func rulesetApplies(r *fieldReader, ruleset github.Object, src, baseRef, defaultBranch string) bool {
-	target := r.str(ruleset, src, "target")
-	enforcement := r.str(ruleset, src, "enforcement")
-	if r.err != nil || target != rulesetTargetBranch || enforcement != rulesetEnforcementActive {
-		return false
-	}
-
-	conditions := r.optObject(ruleset, src, "conditions")
-	refName := r.optObject(conditions, src+".conditions", "ref_name")
-	refSrc := src + ".conditions.ref_name"
-	include := r.stringList(r.optArray(refName, refSrc, "include"), refSrc+".include")
-	exclude := r.stringList(r.optArray(refName, refSrc, "exclude"), refSrc+".exclude")
-	if r.err != nil {
-		return false
-	}
-
-	matches := func(pattern string) bool { return refPatternMatches(pattern, baseRef, defaultBranch) }
-	return slices.ContainsFunc(include, matches) && !slices.ContainsFunc(exclude, matches)
-}
-
-// refPatternMatches implements exact ref matching only; glob patterns such as refs/heads/release/* never match.
-func refPatternMatches(pattern, baseRef, defaultBranch string) bool {
-	return pattern == refPatternAll ||
-		(pattern == refPatternDefaultBranch && baseRef == defaultBranch) ||
-		pattern == refsHeadsPrefix+baseRef ||
-		pattern == baseRef
-}
-
-// collectRuleSuites records the rule suites for the landed commit. A 404 marks the evaluation unavailable.
-func (a *Attestor) collectRuleSuites(ctx context.Context, ev *evidence, baseRef, landedSHA string) error {
-	suites, err := a.client.ListRuleSuites(ctx, a.config.Owner, a.config.Repo, refsHeadsPrefix+baseRef)
-	if errors.Is(err, github.ErrNotFound) {
-		a.logger.WarnContext(ctx, "rule suites are not readable with this token; recording evaluation as unavailable",
-			"repository", a.config.Repository)
-		ev.ruleSuitesStatus = http.StatusNotFound
-		return nil
-	}
-	if err != nil {
-		return wrapCall(err, "list rule suites")
-	}
-
-	ev.ruleSuites = []github.Object{}
-	for _, suite := range suites {
-		if afterSHA, _ := suite["after_sha"].(string); afterSHA == landedSHA {
-			ev.ruleSuites = append(ev.ruleSuites, suite)
-		}
-	}
-	return nil
+type pullRequestRule struct {
+	ruleset    github.Object
+	src        string
+	parameters github.Object
 }
 
 // pullRequestRules returns every pull_request rule of the applicable rulesets in ruleset order.
@@ -272,11 +132,11 @@ func (a *Attestor) resolveReviewers(ctx context.Context, ev *evidence, orgID int
 	ev.teams = make(map[int64]github.Object, len(teamIDs))
 	ev.users = make(map[int64]github.Object, len(userIDs))
 	var mu sync.Mutex
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(maxConcurrentRequests)
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(maxConcurrentRequests)
 	for _, teamID := range teamIDs {
-		g.Go(func() error {
-			team, err := a.client.GetTeamByID(gctx, orgID, teamID)
+		group.Go(func() error {
+			team, err := a.client.GetTeamByID(groupCtx, orgID, teamID)
 			if err != nil {
 				return wrapCall(err, fmt.Sprintf("get team %d", teamID))
 			}
@@ -287,8 +147,8 @@ func (a *Attestor) resolveReviewers(ctx context.Context, ev *evidence, orgID int
 		})
 	}
 	for _, userID := range userIDs {
-		g.Go(func() error {
-			user, err := a.client.GetUserByID(gctx, userID)
+		group.Go(func() error {
+			user, err := a.client.GetUserByID(groupCtx, userID)
 			if err != nil {
 				return wrapCall(err, fmt.Sprintf("get user %d", userID))
 			}
@@ -298,7 +158,7 @@ func (a *Attestor) resolveReviewers(ctx context.Context, ev *evidence, orgID int
 			return nil
 		})
 	}
-	return g.Wait()
+	return group.Wait()
 }
 
 func wrapCall(err error, call string) error {

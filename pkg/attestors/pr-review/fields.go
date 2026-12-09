@@ -171,20 +171,6 @@ func (r *fieldReader) objects(items []any, src string) []github.Object {
 	return out
 }
 
-// stringList converts array elements to strings, failing on any non-string element.
-func (r *fieldReader) stringList(items []any, src string) []string {
-	out := make([]string, 0, len(items))
-	for i, item := range items {
-		s, ok := item.(string)
-		if !ok {
-			r.err = fmt.Errorf("%w: %s[%d] must be a string, got %T", ErrInvalidField, src, i, item)
-			return nil
-		}
-		out = append(out, s)
-	}
-	return out
-}
-
 func toInt64(v any) (int64, bool) {
 	switch n := v.(type) {
 	case json.Number:

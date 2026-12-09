@@ -17,6 +17,8 @@ package prreview
 import (
 	"errors"
 	"regexp"
+
+	"github.com/thomsonreuters/stamp/pkg/attestors/githubsource"
 )
 
 const (
@@ -61,13 +63,13 @@ var (
 
 var (
 	// ErrNotMerged is returned when the pull request has not been merged.
-	ErrNotMerged = errors.New("pull request is not merged")
+	ErrNotMerged = githubsource.ErrNotMerged
 
 	// ErrMissingField is returned when a required field is absent from a GitHub response.
-	ErrMissingField = errors.New("missing required field")
+	ErrMissingField = githubsource.ErrMissingField
 
 	// ErrInvalidField is returned when a GitHub response field has an unexpected type.
-	ErrInvalidField = errors.New("invalid field")
+	ErrInvalidField = githubsource.ErrInvalidField
 
 	// ErrUnresolvedReviewer is returned when a ruleset reviewer cannot be resolved to a team or user.
 	ErrUnresolvedReviewer = errors.New("required reviewer was not resolved")
