@@ -489,9 +489,10 @@ func (a *Attestor) GeneratePredicate(config core.Config) (any, error) {
 
 // Subjects returns the subjects for this attestation.
 func (a *Attestor) Subjects(config core.Config) []intoto.Subject {
-	digest := make(map[string]string, len(a.commitMetadata.CommitDigest)+1)
+	digest := make(map[string]string, len(a.commitMetadata.CommitDigest)+2)
 	maps.Copy(digest, a.commitMetadata.CommitDigest)
-	digest["sha1"] = a.commitMetadata.Hash
+	digest[HashAlgorithmSHA1] = a.commitMetadata.Hash
+	digest[DigestNameGitCommit] = a.commitMetadata.Hash
 
 	return []intoto.Subject{{
 		Name:   fmt.Sprintf("git+%s@%s", a.repoURL, a.commitMetadata.Hash),

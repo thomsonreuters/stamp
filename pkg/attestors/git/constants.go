@@ -44,6 +44,10 @@ const (
 	HashAlgorithmSHA512 = "sha512"
 )
 
+// DigestNameGitCommit is the SLSA subject digest name for a git commit hash.
+// The sha1 key is kept for compatibility.
+const DigestNameGitCommit = "gitCommit"
+
 var validHashAlgorithms = []string{
 	HashAlgorithmSHA1,
 	HashAlgorithmSHA256,
