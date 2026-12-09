@@ -68,15 +68,17 @@ func fileBacked(t *testing.T) (*Destination, *store.FileStore) {
 type stubStore struct {
 	mu       sync.Mutex
 	putErrs  []error // consumed one per Put call; nil entry means success
+	metadata []map[string]string
 	puts     int
 	healthFn func() error
 }
 
 func (s *stubStore) Get(context.Context, string, string) ([][]byte, error) { return nil, nil }
 
-func (s *stubStore) Put(_ context.Context, bundle []byte, subjects []intoto.Subject) (*store.PutResult, error) {
+func (s *stubStore) Put(_ context.Context, bundle []byte, subjects []intoto.Subject, opts ...store.PutOption) (*store.PutResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.metadata = append(s.metadata, store.PutMetadata(opts...))
 	call := s.puts
 	s.puts++
 	if call < len(s.putErrs) && s.putErrs[call] != nil {
@@ -717,4 +719,22 @@ func TestConflictingSettingsAreRejected(t *testing.T) {
 			assert.Equal(t, "kept", d.config.Bucket)
 		})
 	}
+}
+
+func TestWrite_PassesThePredicateTypeAsAHint(t *testing.T) {
+	stub := &stubStore{}
+	d := New(WithStore(stub))
+	require.NoError(t, d.Configure(validConfig()))
+
+	withType := attestation(`{"n":1}`, map[string]string{"sha256": imageSHA})
+	withType.PredicateType = "https://github.com/thomsonreuters/stamp/git/v1"
+	_, err := d.Write(t.Context(), withType)
+	require.NoError(t, err)
+
+	_, err = d.Write(t.Context(), attestation(`{"n":2}`, map[string]string{"sha256": imageSHA}))
+	require.NoError(t, err)
+
+	require.Len(t, stub.metadata, 2)
+	assert.Equal(t, map[string]string{"predicate-type": "https://github.com/thomsonreuters/stamp/git/v1"}, stub.metadata[0])
+	assert.Empty(t, stub.metadata[1], "no predicate type, no hint")
 }

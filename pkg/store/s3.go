@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -233,7 +235,7 @@ func (s *S3Store) read(ctx context.Context, info ObjectInfo) ([]byte, error) {
 // write, so an existing object is never replaced. Writes to several subject
 // prefixes are not atomic; each is idempotent, so running Put again repairs a
 // partial write.
-func (s *S3Store) Put(ctx context.Context, bundle []byte, subjects []intoto.Subject) (*PutResult, error) {
+func (s *S3Store) Put(ctx context.Context, bundle []byte, subjects []intoto.Subject, opts ...PutOption) (*PutResult, error) {
 	keys, err := CheckPut(bundle, subjects, s.limits)
 	if err != nil {
 		return nil, err
@@ -244,12 +246,13 @@ func (s *S3Store) Put(ctx context.Context, bundle []byte, subjects []intoto.Subj
 	sum := sha256.Sum256(bundle)
 	digest := BundleDigest(bundle)
 	checksum := base64.StdEncoding.EncodeToString(sum[:])
+	metadata := objectMetadata(PutMetadata(opts...))
 
 	result := &PutResult{Objects: make([]PutObject, 0, len(keys))}
 	for _, key := range keys {
 		s3Key := s.objectKey(key.ObjectName(digest))
 		writeStart := time.Now()
-		written, putErr := s.putIfAbsent(ctx, s3Key, bundle, checksum)
+		written, putErr := s.putIfAbsent(ctx, s3Key, bundle, checksum, metadata)
 		s.observer.ObserveWrite(WriteEvent{
 			Key: key, Duration: time.Since(writeStart), Outcome: writeOutcome(written.existed, putErr),
 			Attempts: written.attempts, Err: putErr,
@@ -282,7 +285,9 @@ type putOutcome struct {
 // putIfAbsent writes data to key with If-None-Match: *. A 412 means the
 // object is already stored, which is success. A 409 means a concurrent
 // conditional write is in flight, so it tries again.
-func (s *S3Store) putIfAbsent(ctx context.Context, key string, data []byte, checksum string) (putOutcome, error) {
+func (s *S3Store) putIfAbsent(
+	ctx context.Context, key string, data []byte, checksum string, metadata map[string]string,
+) (putOutcome, error) {
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return putOutcome{attempts: attempt - 1}, err
@@ -294,6 +299,7 @@ func (s *S3Store) putIfAbsent(ctx context.Context, key string, data []byte, chec
 			ContentType:    aws.String(ContentType),
 			ChecksumSHA256: aws.String(checksum),
 			IfNoneMatch:    aws.String("*"),
+			Metadata:       metadata,
 		})
 		switch {
 		case err == nil:
@@ -330,4 +336,54 @@ func hasStatus(err error, status int) bool {
 func hasErrorCode(err error, code string) bool {
 	var apiErr smithy.APIError
 	return errors.As(err, &apiErr) && apiErr.ErrorCode() == code
+}
+
+// maxObjectMetadataBytes is S3's limit for user-defined metadata, counted as the
+// keys and values together.
+const maxObjectMetadataBytes = 2048
+
+var metadataKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+// objectMetadata keeps the hints S3 can store as user-defined metadata. They
+// travel as HTTP headers, so a key must be a plain lowercase token and a value
+// printable ASCII with no line breaks, which also closes off header injection.
+// An entry that does not fit is dropped, not an error: a hint must never make
+// a write fail. The result is deterministic: entries are taken in key order.
+func objectMetadata(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(in))
+	for key := range in {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+
+	out := make(map[string]string, len(in))
+	size := 0
+	for _, key := range keys {
+		value := strings.TrimSpace(in[key])
+		if !metadataKeyPattern.MatchString(key) || value == "" || !isPrintableASCII(value) {
+			continue
+		}
+		if size+len(key)+len(value) > maxObjectMetadataBytes {
+			continue
+		}
+		size += len(key) + len(value)
+		out[key] = value
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isPrintableASCII(s string) bool {
+	for _, r := range s {
+		if r < ' ' || r > '~' {
+			return false
+		}
+	}
+	return true
 }

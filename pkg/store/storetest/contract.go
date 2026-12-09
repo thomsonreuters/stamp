@@ -99,6 +99,7 @@ func cases() map[string]func(*testing.T, Harness) {
 		"ObserverSeesLimitError":        observerSeesLimitError,
 		"ObserverSeesInvalidKey":        observerSeesInvalidKey,
 		"CountersTotals":                countersTotals,
+		"PutAcceptsHints":               putAcceptsHints,
 	}
 }
 
@@ -495,4 +496,25 @@ func countersTotals(t *testing.T, h Harness) {
 	assert.InDelta(t, half, snap.ExistedRate(), rateTolerance)
 	assert.EqualValues(t, 1, snap.List.Count)
 	assert.EqualValues(t, 2, snap.Read.Count)
+}
+
+func putAcceptsHints(t *testing.T, h Harness) {
+	s := h.New(t, store.Limits{}, nil)
+	bundle := []byte(`{"hinted":true}`)
+	hints := store.WithMetadata(map[string]string{
+		store.MetadataPredicateType: "https://example.com/predicate/v1",
+		"bad key":                   "ignored",
+		"note":                      "line\nbreak",
+	})
+
+	first, err := s.Put(context.Background(), bundle, imageSubjects(), hints)
+	require.NoError(t, err, "hints, good or bad, never fail a write")
+	again, err := s.Put(context.Background(), bundle, imageSubjects(), store.WithMetadata(map[string]string{store.MetadataPredicateType: "other"}))
+
+	require.NoError(t, err)
+	assert.False(t, first.Objects[0].Existed)
+	assert.True(t, again.Objects[0].Existed, "different hints do not make a different object")
+	got := get(t, s, "sha256", imageSHA)
+	require.Len(t, got, 1)
+	assert.Equal(t, bundle, got[0], "the bundle is stored exactly as signed, whatever the hints")
 }

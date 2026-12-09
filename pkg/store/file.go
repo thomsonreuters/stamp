@@ -180,7 +180,7 @@ func (s *FileStore) readObject(path string) ([]byte, error) {
 
 // Put writes the bundle under every usable subject digest. A key that already
 // holds the object is left untouched.
-func (s *FileStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Subject) (*PutResult, error) {
+func (s *FileStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Subject, _ ...PutOption) (*PutResult, error) {
 	keys, err := CheckPut(bundle, subjects, s.limits)
 	if err != nil {
 		return nil, err

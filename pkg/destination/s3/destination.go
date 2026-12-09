@@ -265,13 +265,21 @@ func (d *Destination) Write(ctx context.Context, attestation *destination.Attest
 	}
 
 	start := time.Now()
-	put, err := st.Put(ctx, attestation.Bundle, d.subjectsFor(attestation.Subjects))
+	put, err := st.Put(ctx, attestation.Bundle, d.subjectsFor(attestation.Subjects), putOptions(attestation)...)
 	if err != nil {
 		return nil, destination.NewDestinationError(destinationType, "put",
 			fmt.Errorf("failed to store attestation %s: %w", attestation.ID, err), retryable(ctx, err))
 	}
 
 	return resultFrom(put, int64(len(attestation.Bundle)), time.Since(start)), nil
+}
+
+// putOptions carries the attestation's predicate type to the store as a hint.
+func putOptions(attestation *destination.Attestation) []store.PutOption {
+	if attestation.PredicateType == "" {
+		return nil
+	}
+	return []store.PutOption{store.WithMetadata(map[string]string{store.MetadataPredicateType: attestation.PredicateType})}
 }
 
 // subjectsFor returns the subjects with only the configured digest names. With

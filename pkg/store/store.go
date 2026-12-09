@@ -35,6 +35,7 @@ package store
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/thomsonreuters/stamp/pkg/intoto"
@@ -69,11 +70,48 @@ type Store interface {
 	Get(ctx context.Context, algorithm, value string) ([][]byte, error)
 
 	// Put stores the bundle verbatim under each usable subject digest.
-	// Writing a bundle that is already stored is not an error.
-	Put(ctx context.Context, bundle []byte, subjects []intoto.Subject) (*PutResult, error)
+	// Writing a bundle that is already stored is not an error. Options carry
+	// hints an implementation may store beside the object; see WithMetadata.
+	Put(ctx context.Context, bundle []byte, subjects []intoto.Subject, opts ...PutOption) (*PutResult, error)
 
 	// HealthCheck verifies the store is reachable. It must be cheap.
 	HealthCheck(ctx context.Context) error
+}
+
+// MetadataPredicateType is the metadata key holding the predicate type URI of
+// the attestation. It is a hint for people browsing the bucket and for
+// tooling: nothing is allowed to trust it, because the signed statement inside
+// the bundle is what counts.
+const MetadataPredicateType = "predicate-type"
+
+// PutOption customizes one Put.
+type PutOption func(*putOptions)
+
+type putOptions struct {
+	metadata map[string]string
+}
+
+// WithMetadata attaches hints to the stored object, such as MetadataPredicateType.
+// Implementations keep what their backend can hold and drop the rest; it never
+// affects the object's key, so the same bundle with different hints is the same
+// object. The filesystem store has nowhere to put them and ignores them.
+func WithMetadata(metadata map[string]string) PutOption {
+	return func(o *putOptions) {
+		if o.metadata == nil {
+			o.metadata = make(map[string]string, len(metadata))
+		}
+		maps.Copy(o.metadata, metadata)
+	}
+}
+
+// PutMetadata returns the hints the options carry. Implementations of Store
+// call it to honour WithMetadata.
+func PutMetadata(opts ...PutOption) map[string]string {
+	var o putOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o.metadata
 }
 
 // PutResult describes where a bundle was written.
