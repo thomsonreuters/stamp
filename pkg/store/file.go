@@ -1,0 +1,245 @@
+// Copyright 2026 Thomson Reuters
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/thomsonreuters/stamp/pkg/intoto"
+)
+
+// tmpDirName holds in-progress writes. It sits at the store root, outside every
+// subject prefix, so a half-written file is never listed by Get.
+const tmpDirName = ".tmp"
+
+const (
+	dirMode  os.FileMode = 0o755
+	fileMode os.FileMode = 0o644
+)
+
+// FileConfig configures a FileStore.
+type FileConfig struct {
+	// Root is the directory the store lives in. It is created on first write.
+	Root string
+
+	// Prefix is an optional sub-directory under Root, for sharing one root.
+	Prefix string
+
+	// Limits bound what Get and Put accept. Zero fields take the defaults.
+	Limits Limits
+
+	// Parallelism is how many objects Get reads at once. Zero takes the default.
+	Parallelism int
+}
+
+// FileStore is a Store backed by a directory. It uses the same layout as the
+// S3 store, so a synced folder and a shared directory are interchangeable.
+type FileStore struct {
+	root        string
+	prefix      string
+	limits      Limits
+	parallelism int
+}
+
+var _ Store = (*FileStore)(nil)
+
+// NewFileStore returns a store rooted at cfg.Root.
+func NewFileStore(cfg FileConfig) (*FileStore, error) {
+	if cfg.Root == "" {
+		return nil, errors.New("file store root is required")
+	}
+	if err := ValidatePrefix(cfg.Prefix); err != nil {
+		return nil, err
+	}
+	return &FileStore{
+		root:        cfg.Root,
+		prefix:      cfg.Prefix,
+		limits:      cfg.Limits.WithDefaults(),
+		parallelism: cfg.Parallelism,
+	}, nil
+}
+
+// Root returns the store root directory.
+func (s *FileStore) Root() string { return s.root }
+
+// path returns the filesystem path of an object name.
+func (s *FileStore) path(name string) string {
+	return filepath.Join(s.root, filepath.FromSlash(JoinPrefix(s.prefix, name)))
+}
+
+// Get returns every verified bundle stored under the subject digest.
+func (s *FileStore) Get(ctx context.Context, algorithm, value string) ([][]byte, error) {
+	key, err := NewKey(algorithm, value)
+	if err != nil {
+		return nil, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+
+	dir := s.path(key.Prefix())
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return [][]byte{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list %s: %w", key.Prefix(), err)
+	}
+
+	listing := make([]ObjectInfo, 0, len(entries))
+	for _, entry := range entries {
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			return nil, fmt.Errorf("stat %s: %w", entry.Name(), infoErr)
+		}
+		listing = append(listing, ObjectInfo{Name: entry.Name(), Size: info.Size()})
+	}
+	if limitErr := CheckListing(key.Prefix(), listing, s.limits); limitErr != nil {
+		return nil, limitErr
+	}
+
+	objects, err := ReadObjects(ctx, listing, s.parallelism, func(_ context.Context, info ObjectInfo) ([]byte, error) {
+		return s.readObject(filepath.Join(dir, info.Name))
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	bundles, _ := VerifiedBundles(objects)
+	return bundles, nil
+}
+
+// readObject reads one regular file. Anything else, such as a symlink or a
+// directory, reads as no data and is dropped by the digest check.
+func (s *FileStore) readObject(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+
+	// Read one byte past the limit so a file that grew after listing is caught.
+	data, err := io.ReadAll(io.LimitReader(file, s.limits.MaxObjectSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > s.limits.MaxObjectSize {
+		return nil, fmt.Errorf("%w: %s", ErrObjectTooLarge, filepath.Base(path))
+	}
+	return data, nil
+}
+
+// Put writes the bundle under every usable subject digest. A key that already
+// holds the object is left untouched.
+func (s *FileStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Subject) (*PutResult, error) {
+	keys, err := CheckPut(bundle, subjects, s.limits)
+	if err != nil {
+		return nil, err
+	}
+
+	digest := BundleDigest(bundle)
+	result := &PutResult{Objects: make([]PutObject, 0, len(keys))}
+	for _, key := range keys {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		target := s.path(key.ObjectName(digest))
+		created, writeErr := s.writeNew(target, bundle)
+		if writeErr != nil {
+			return nil, fmt.Errorf("write %s: %w", key, writeErr)
+		}
+		result.Objects = append(result.Objects, PutObject{
+			Key:      key,
+			Location: target,
+			ID:       digest,
+			Existed:  !created,
+		})
+	}
+	result.Timestamp = time.Now()
+	return result, nil
+}
+
+// writeNew writes data to target only if target does not exist. It writes a
+// temporary file and hard-links it into place: the link fails if the target
+// exists, which is the filesystem's conditional write, and a reader never sees
+// a partial file.
+func (s *FileStore) writeNew(target string, data []byte) (created bool, err error) {
+	tmpDir := filepath.Join(s.root, tmpDirName)
+	if err = os.MkdirAll(tmpDir, dirMode); err != nil {
+		return false, err
+	}
+	if err = os.MkdirAll(filepath.Dir(target), dirMode); err != nil {
+		return false, err
+	}
+
+	tmp, err := os.CreateTemp(tmpDir, "put-*")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+
+	if _, err = tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return false, err
+	}
+	if err = tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return false, err
+	}
+	if err = tmp.Close(); err != nil {
+		return false, err
+	}
+	if err = os.Chmod(tmp.Name(), fileMode); err != nil {
+		return false, err
+	}
+
+	if err = os.Link(tmp.Name(), target); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// HealthCheck verifies the store root exists and is a directory.
+func (s *FileStore) HealthCheck(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := os.Stat(s.root)
+	if err != nil {
+		return fmt.Errorf("store root: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("store root %s is not a directory", s.root)
+	}
+	return nil
+}
