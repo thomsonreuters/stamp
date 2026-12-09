@@ -23,15 +23,19 @@ import (
 // unambiguous. It returns LandingMethodMerge for two or more parents, LandingMethodRebase when the
 // landed SHA equals the pull request head SHA, and LandingMethodSquash for a single-parent commit
 // whose title (first line) contains "(#<number>)". Otherwise it returns "" (unknown).
-func LandingMethod(parentCount int, landedSHA, headSHA string, number int64, landedCommitTitle string) string {
+// landedCommitMessage is called only when the message is needed to decide.
+func LandingMethod(parentCount int, landedSHA, headSHA string, number int64, landedCommitMessage func() string) string {
 	if parentCount >= 2 {
 		return LandingMethodMerge
 	}
 	if landedSHA == headSHA {
 		return LandingMethodRebase
 	}
-	title, _, _ := strings.Cut(landedCommitTitle, "\n")
-	if parentCount == 1 && strings.Contains(strings.TrimSuffix(title, "\r"), fmt.Sprintf("(#%d)", number)) {
+	if parentCount != 1 {
+		return ""
+	}
+	title, _, _ := strings.Cut(landedCommitMessage(), "\n")
+	if strings.Contains(strings.TrimSuffix(title, "\r"), fmt.Sprintf("(#%d)", number)) {
 		return LandingMethodSquash
 	}
 	return ""

@@ -18,7 +18,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/thomsonreuters/stamp/pkg/clients/github"
@@ -111,9 +110,9 @@ func (r *fieldReader) landingMethod(parentCount int, landedSHA, headSHA string, 
 	if r.err != nil {
 		return ""
 	}
-	message := r.str(commitData, "commit.commit", "message")
-	title, _, _ := strings.Cut(message, "\n")
-	return prpredicate.LandingMethod(parentCount, landedSHA, headSHA, number, strings.TrimSuffix(title, "\r"))
+	return prpredicate.LandingMethod(parentCount, landedSHA, headSHA, number, func() string {
+		return r.str(commitData, "commit.commit", "message")
+	})
 }
 
 func mergeQueueUsed(timeline []github.Object) bool {
