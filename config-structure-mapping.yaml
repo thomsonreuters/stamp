@@ -158,12 +158,18 @@ commands:
     raw: false                                       # FetchRaw
 
   run:
-    spec: "workflow_name"                            # RunSpec
-    template: "/path/template"                       # RunTemplate
+    attestor: "git"                                  # RunAttestor
+    all: false                                       # RunAll
+    tags: "ci,security"                              # RunTags
+    include: "*-prod"                                # RunInclude
+    exclude: "experimental-*"                        # RunExclude
+    continue_on_error: false                         # RunContinueOnError
     set: ["key=value"]                               # RunSet
     persist: false                                   # RunPersist
+    force: false                                     # RunForce
     destination: "file|s3"                           # RunDestination (empty means file)
     destination_set: ["bucket=my-bucket"]            # RunDestinationSet
+    template: "/path/template"                       # RunTemplate
 
   verify:
     public_key: "/path/to/public.key"                # VerifyPublicKey

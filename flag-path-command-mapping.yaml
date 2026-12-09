@@ -401,26 +401,56 @@ fetch_flags:
     used_by: [fetch]
 
 # Run command flags
+# Kept in step with pkg/config/flags/run.go by TestRunFlagsMatchTheMappingFiles.
 run_flags:
-  spec:
-    flag: --spec
-    config_path: commands.run.workflow
+  attestor:
+    flag: --attestor, -a
+    config_path: commands.run.attestor
     type: string
     default: ""
     used_by: [run]
 
-  template:
-    flag: --template
-    config_path: commands.run.template
+  all:
+    flag: --all
+    config_path: commands.run.all
+    type: boolean
+    default: false
+    used_by: [run]
+
+  tags:
+    flag: --tags
+    config_path: commands.run.tags
     type: string
     default: ""
+    used_by: [run]
+
+  include:
+    flag: --include
+    config_path: commands.run.include
+    type: string
+    default: ""
+    used_by: [run]
+
+  exclude:
+    flag: --exclude
+    config_path: commands.run.exclude
+    type: string
+    default: ""
+    used_by: [run]
+
+  continue-on-error:
+    flag: --continue-on-error
+    config_path: commands.run.continue_on_error
+    type: boolean
+    default: false
     used_by: [run]
 
   set:
     flag: --set
     config_path: commands.run.set
-    type: string_slice
+    type: string_array
     default: []
+    requires: [attestor]
     used_by: [run]
 
   persist:
@@ -428,6 +458,15 @@ run_flags:
     config_path: commands.run.persist
     type: boolean
     default: false
+    requires: [attestor]
+    used_by: [run]
+
+  force:
+    flag: --force
+    config_path: commands.run.force
+    type: boolean
+    default: false
+    requires: [persist]
     used_by: [run]
 
   destination:
@@ -444,6 +483,14 @@ run_flags:
     type: string_array
     default: []
     requires: [destination]
+    used_by: [run]
+
+  template:
+    flag: --template
+    config_path: commands.run.template
+    type: string
+    default: ""
+    requires: [persist]
     used_by: [run]
 
 # Verify command flags
@@ -638,12 +685,18 @@ configuration_structure:
       - commands.fetch.raw
 
     run:
-      - commands.run.workflow
-      - commands.run.template
+      - commands.run.attestor
+      - commands.run.all
+      - commands.run.tags
+      - commands.run.include
+      - commands.run.exclude
+      - commands.run.continue_on_error
       - commands.run.set
       - commands.run.persist
+      - commands.run.force
       - commands.run.destination
       - commands.run.destination_set
+      - commands.run.template
 
     verify:
       - commands.verify.public_key
