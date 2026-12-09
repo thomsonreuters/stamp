@@ -17,6 +17,7 @@ package store_test
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,11 +27,13 @@ import (
 	"github.com/thomsonreuters/stamp/pkg/store/storetest"
 )
 
-func fileHarness(prefix string) storetest.Harness {
+func fileHarness(prefix string, noHardLinks bool) storetest.Harness {
 	return storetest.Harness{
 		New: func(t *testing.T, limits store.Limits, obs store.Observer) store.Store {
 			t.Helper()
-			s, err := store.NewFileStore(store.FileConfig{Root: t.TempDir(), Prefix: prefix, Limits: limits, Observer: obs})
+			s, err := store.NewFileStore(store.FileConfig{
+				Root: t.TempDir(), Prefix: prefix, Limits: limits, Observer: obs, NoHardLinks: noHardLinks,
+			})
 			require.NoError(t, err)
 			return s
 		},
@@ -46,11 +49,11 @@ func fileHarness(prefix string) storetest.Harness {
 }
 
 func TestFileStore_Contract(t *testing.T) {
-	storetest.Run(t, fileHarness(""))
+	storetest.Run(t, fileHarness("", false))
 }
 
 func TestFileStore_Contract_WithPrefix(t *testing.T) {
-	storetest.Run(t, fileHarness("team-1/prod"))
+	storetest.Run(t, fileHarness("team-1/prod", false))
 }
 
 func TestNewFileStore_Validation(t *testing.T) {
@@ -78,6 +81,8 @@ func TestFileStore_HealthCheck(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoError(t, ok.HealthCheck(ctx))
 }
+
+const testValue = "a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8"
 
 func TestFileStore_LeavesNoTempFilesAndKeepsLayout(t *testing.T) {
 	root := t.TempDir()
@@ -116,4 +121,72 @@ func TestFileStore_SymlinkIsDropped(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Empty(t, got, "a symlink must not be followed, even to matching bytes")
+}
+
+// The same contract holds on a filesystem that cannot hard-link, including the
+// guarantee that exactly one of several concurrent writers creates the object.
+func TestFileStore_Contract_NoHardLinks(t *testing.T) {
+	restore := store.SetLinkFile(func(string, string) error { return syscall.EPERM })
+	defer restore()
+
+	storetest.Run(t, fileHarness("", true))
+}
+
+func TestFileStore_Contract_NoHardLinks_WithPrefix(t *testing.T) {
+	restore := store.SetLinkFile(func(string, string) error { return syscall.EPERM })
+	defer restore()
+
+	storetest.Run(t, fileHarness("team-1/prod", true))
+}
+
+func TestFileStore_WithoutHardLinkSupportPutFailsAndSaysWhatToDo(t *testing.T) {
+	restore := store.SetLinkFile(func(from, to string) error {
+		return &os.LinkError{Op: "link", Old: from, New: to, Err: syscall.EPERM}
+	})
+	defer restore()
+	root := t.TempDir()
+	s, err := store.NewFileStore(store.FileConfig{Root: root})
+	require.NoError(t, err)
+
+	_, err = s.Put(t.Context(), []byte(`{"n":1}`), []intoto.Subject{{Digest: map[string]string{"sha256": testValue}}})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "NoHardLinks", "the error says how to fix it")
+	got, getErr := s.Get(t.Context(), "sha256", testValue)
+	require.NoError(t, getErr)
+	assert.Empty(t, got, "nothing is left behind by a failed write")
+	staged, readErr := os.ReadDir(filepath.Join(root, ".tmp"))
+	require.NoError(t, readErr)
+	assert.Empty(t, staged, "the staged temporary file is removed")
+}
+
+func TestFileStore_NoHardLinksNeverTouchesTheLinkPath(t *testing.T) {
+	calls := 0
+	restore := store.SetLinkFile(func(string, string) error { calls++; return nil })
+	defer restore()
+	s, err := store.NewFileStore(store.FileConfig{Root: t.TempDir(), NoHardLinks: true})
+	require.NoError(t, err)
+
+	_, err = s.Put(t.Context(), []byte(`{"n":1}`), []intoto.Subject{{Digest: map[string]string{"sha256": testValue}}})
+
+	require.NoError(t, err)
+	assert.Zero(t, calls)
+}
+
+func TestFileStore_NoHardLinksLeavesAnExistingObjectAlone(t *testing.T) {
+	root := t.TempDir()
+	s, err := store.NewFileStore(store.FileConfig{Root: root, NoHardLinks: true})
+	require.NoError(t, err)
+	bundle := []byte(`{"n":1}`)
+	target := filepath.Join(root, "sha256", testValue, store.BundleDigest(bundle)+".sigstore.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+	require.NoError(t, os.WriteFile(target, []byte("planted"), 0o644))
+
+	result, err := s.Put(t.Context(), bundle, []intoto.Subject{{Digest: map[string]string{"sha256": testValue}}})
+
+	require.NoError(t, err)
+	assert.True(t, result.Objects[0].Existed)
+	data, readErr := os.ReadFile(target)
+	require.NoError(t, readErr)
+	assert.Equal(t, "planted", string(data), "an existing object is never replaced, as with the hard-link path")
 }

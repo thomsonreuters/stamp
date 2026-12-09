@@ -52,6 +52,15 @@ type FileConfig struct {
 
 	// Observer receives metrics events. Nil discards them.
 	Observer Observer
+
+	// NoHardLinks is for filesystems that cannot create hard links, such as some
+	// network and FUSE mounts and FAT. Put normally stages a temporary file and
+	// hard-links it into place, so a reader never sees a partial object. With
+	// this set, Put creates the object directly with an exclusive create, which
+	// is still atomic about who creates it but exposes the object while it is
+	// being written. A crash mid-write can leave a truncated object: Get drops
+	// it, but a later Put will not replace it, so delete it by hand.
+	NoHardLinks bool
 }
 
 // FileStore is a Store backed by a directory. It uses the same layout as the
@@ -62,9 +71,13 @@ type FileStore struct {
 	limits      Limits
 	parallelism int
 	observer    Observer
+	noHardLinks bool
 }
 
 var _ Store = (*FileStore)(nil)
+
+// linkFile creates a hard link. It is a variable so tests can make it fail.
+var linkFile = os.Link
 
 // NewFileStore returns a store rooted at cfg.Root.
 func NewFileStore(cfg FileConfig) (*FileStore, error) {
@@ -80,6 +93,7 @@ func NewFileStore(cfg FileConfig) (*FileStore, error) {
 		limits:      cfg.Limits.WithDefaults(),
 		parallelism: cfg.Parallelism,
 		observer:    observerOrNop(cfg.Observer),
+		noHardLinks: cfg.NoHardLinks,
 	}, nil
 }
 
@@ -213,46 +227,83 @@ func (s *FileStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Su
 }
 
 // writeNew writes data to target only if target does not exist, and reports
-// whether it created it. It writes a temporary file and hard-links it into
-// place: the link fails if the target exists, which is the filesystem's
-// conditional write, and a reader never sees a partial file.
+// whether it created it.
 func (s *FileStore) writeNew(target string, data []byte) (bool, error) {
-	tmpDir := filepath.Join(s.root, tmpDirName)
-	if err := os.MkdirAll(tmpDir, dirMode); err != nil {
-		return false, err
-	}
 	if err := os.MkdirAll(filepath.Dir(target), dirMode); err != nil {
 		return false, err
 	}
+	if s.noHardLinks {
+		return writeExclusive(target, data)
+	}
 
-	tmp, err := os.CreateTemp(tmpDir, "put-*")
+	staged, err := s.stage(data)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
+	defer func() { _ = os.Remove(staged) }()
 
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return false, err
+	// The link fails if the target exists: the filesystem's conditional write.
+	// A reader never sees a partial file, because the target appears whole.
+	switch linkErr := linkFile(staged, target); {
+	case linkErr == nil:
+		return true, nil
+	case errors.Is(linkErr, fs.ErrExist):
+		return false, nil
+	default:
+		return false, fmt.Errorf("%w (if this filesystem cannot create hard links, set NoHardLinks)", linkErr)
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return false, err
-	}
-	if err := tmp.Close(); err != nil {
-		return false, err
-	}
-	if err := os.Chmod(tmp.Name(), fileMode); err != nil {
-		return false, err
-	}
+}
 
-	if err := os.Link(tmp.Name(), target); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return false, nil
-		}
+// stage writes data to a temporary file under the store root, outside every
+// subject prefix so Get never lists it, and returns its path.
+func (s *FileStore) stage(data []byte) (string, error) {
+	tmpDir := filepath.Join(s.root, tmpDirName)
+	if err := os.MkdirAll(tmpDir, dirMode); err != nil {
+		return "", err
+	}
+	file, err := os.CreateTemp(tmpDir, "put-*")
+	if err != nil {
+		return "", err
+	}
+	if err := writeAndSync(file, data); err != nil {
+		_ = os.Remove(file.Name())
+		return "", err
+	}
+	return file.Name(), nil
+}
+
+// writeExclusive creates target only if it does not exist and writes data to it.
+func writeExclusive(target string, data []byte) (bool, error) {
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := writeAndSync(file, data); err != nil {
+		_ = os.Remove(target) // do not leave a truncated object for a later Put to trust
 		return false, err
 	}
 	return true, nil
+}
+
+// writeAndSync writes data, makes it durable, applies the object's mode and
+// closes file, which it closes on every path.
+func writeAndSync(file *os.File, data []byte) error {
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Chmod(fileMode); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
 }
 
 // HealthCheck verifies the store root exists and is a directory.
