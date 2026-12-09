@@ -423,6 +423,29 @@ run_flags:
     default: []
     used_by: [run]
 
+  persist:
+    flag: --persist
+    config_path: commands.run.persist
+    type: boolean
+    default: false
+    used_by: [run]
+
+  destination:
+    flag: --destination
+    config_path: commands.run.destination
+    type: string
+    default: ""          # empty means file
+    requires: [persist]
+    used_by: [run]
+
+  destination-set:
+    flag: --destination-set
+    config_path: commands.run.destination_set
+    type: string_array
+    default: []
+    requires: [destination]
+    used_by: [run]
+
 # Verify command flags
 verify_flags:
   verify-rekor:
@@ -618,6 +641,9 @@ configuration_structure:
       - commands.run.workflow
       - commands.run.template
       - commands.run.set
+      - commands.run.persist
+      - commands.run.destination
+      - commands.run.destination_set
 
     verify:
       - commands.verify.public_key

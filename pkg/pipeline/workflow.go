@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -77,6 +78,17 @@ func (p *WorkflowPipeline) Execute(ctx context.Context) error {
 	p.workflow = wf
 
 	workflowOverlay := p.createWorkflowOverlay(wf)
+
+	// Build the destinations before any attestor runs, so a bad bucket name or
+	// setting fails the job at once, not after the signing work is done.
+	if err := p.prepareDestinations(wf, workflowOverlay); err != nil {
+		p.logger.ErrorContext(ctx, "destination setup failed", "error", err)
+		return pkgerrors.WrapPipeline(err, "destinations", p.name).
+			Suggest(
+				"Check the workflow's destinations: type and config",
+				"Check --destination and --destination-set",
+			)
+	}
 
 	if err := p.executeAttestors(ctx, wf, workflowOverlay); err != nil {
 		if getFailurePolicyFromConfig(workflowOverlay) == types.FailurePolicyFailFast {
@@ -160,6 +172,33 @@ func (p *WorkflowPipeline) loadWorkflow() (*config.Workflow, error) {
 		"Verify workflow is defined in config file",
 	)
 	return nil, wrappedErr
+}
+
+// prepareDestinations builds the destinations the workflow persists to: its
+// own destinations when it lists any, otherwise the one --persist selects. It
+// rejects a workflow whose output mode is collection when no destination
+// stores collections, since nothing would be written.
+func (p *WorkflowPipeline) prepareDestinations(wf *config.Workflow, overlay config.ConfigurationIface) error {
+	if err := p.UseDestinations(wf.Destinations); err != nil {
+		return err
+	}
+
+	manager, err := p.GetDestinationManager()
+	if err != nil {
+		return err
+	}
+	if manager == nil {
+		return nil
+	}
+
+	mode := OutputMode(overlay.GetString(flags.OutputMode))
+	if mode == OutputModeCollection && len(manager.CollectionDestinations()) == 0 {
+		return pkgerrors.NewWithContext("destinations", "collection_mode",
+			fmt.Sprintf("workflow %q has output mode %q, but none of its destinations (%s) store collections; "+
+				"use output mode \"individual\" or add a file destination",
+				p.name, mode, strings.Join(manager.ListDestinations(), ", ")))
+	}
+	return nil
 }
 
 // createWorkflowOverlay creates a configuration overlay with workflow-level overrides.
@@ -590,6 +629,20 @@ func (p *WorkflowPipeline) persistCollection(ctx context.Context, manager *desti
 		return nil
 	}
 
+	// Only some destinations take a collection; s3 stores individual attestations.
+	targets := manager.CollectionDestinations()
+	if len(targets) == 0 {
+		p.logger.WarnContext(ctx, "skipping collection: no destination stores collections",
+			"destinations", manager.ListDestinations())
+		p.output.Warning("Collection not persisted: none of the destinations (%s) store collections",
+			strings.Join(manager.ListDestinations(), ", "))
+		return nil
+	}
+	if all := manager.ListDestinations(); len(all) > len(targets) {
+		p.logger.InfoContext(ctx, "collection skipped for destinations that store individual attestations only",
+			"written_to", targets, "all_destinations", all)
+	}
+
 	subjects, err := SubjectsFromStatement(collection.StatementJSON)
 	if err != nil {
 		return pkgerrors.WrapWithContext(err, "persist", "collection_subjects",
@@ -614,6 +667,7 @@ func (p *WorkflowPipeline) persistCollection(ctx context.Context, manager *desti
 	start := time.Now()
 	writeResult, err := manager.Write(ctx, attestation, destination.WriteOptions{
 		FailurePolicy: destination.FailurePolicyFailFast,
+		Destinations:  targets,
 	})
 	if err != nil {
 		return pkgerrors.WrapWithContext(err, "persist", "write_collection",

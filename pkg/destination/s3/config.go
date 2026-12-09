@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ const (
 	keyEndpoint      = "endpoint"
 	keyPathStyle     = "path_style"
 	keyMaxObjectSize = "max_object_size"
+	keyAlgorithms    = "algorithms"
 	keyTimeout       = "timeout"
 )
 
@@ -57,6 +59,12 @@ type Config struct {
 
 	// MaxObjectSize is the largest bundle, in bytes, the destination will write.
 	MaxObjectSize int64
+
+	// Algorithms limits which subject digests are written, by digest name. Empty
+	// means every supported one. A writer whose IAM role may only write under
+	// gitCommit/ sets this to gitCommit, so the other digests on the same
+	// statement are not attempted.
+	Algorithms []string
 
 	// Timeout bounds one write, retries inside the store included.
 	Timeout time.Duration
@@ -93,6 +101,12 @@ func (c *Config) Validate() error {
 	if c.Timeout <= 0 {
 		return fmt.Errorf("timeout must be positive, got %s", c.Timeout)
 	}
+	for _, algorithm := range c.Algorithms {
+		if !slices.Contains(store.Algorithms(), algorithm) {
+			return fmt.Errorf("algorithms: unsupported digest name %q (supported: %s)",
+				algorithm, strings.Join(store.Algorithms(), ", "))
+		}
+	}
 	return nil
 }
 
@@ -114,6 +128,9 @@ func (c *Config) storeConfig(observer store.Observer) store.S3Config {
 // flags, to a Config. A key with the wrong type is an error: silently ignoring
 // it would write to a bucket the user did not choose.
 func configFromMap(m map[string]any) (*Config, error) {
+	if err := rejectUnknownKeys(m); err != nil {
+		return nil, err
+	}
 	cfg := DefaultConfig()
 	var err error
 
@@ -136,6 +153,9 @@ func configFromMap(m map[string]any) (*Config, error) {
 		return nil, err
 	}
 	if cfg.Timeout, err = durationValue(m, keyTimeout, cfg.Timeout); err != nil {
+		return nil, err
+	}
+	if cfg.Algorithms, err = listValue(m, keyAlgorithms); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -224,4 +244,79 @@ func durationValue(m map[string]any, key string, fallback time.Duration) (time.D
 	default:
 		return 0, fmt.Errorf("%s must be a duration such as 30s, got %T", key, raw)
 	}
+}
+
+// knownKeys lists every setting, in the order documented.
+var knownKeys = []string{keyBucket, keyRegion, keyPrefix, keyEndpoint, keyPathStyle, keyMaxObjectSize, keyTimeout, keyAlgorithms}
+
+// rejectUnknownKeys fails on a setting the destination does not have. A
+// misspelled region or an access key silently ignored would write somewhere the
+// user did not intend, so an unknown setting is an error.
+func rejectUnknownKeys(m map[string]any) error {
+	unknown := make([]string, 0, len(m))
+	for key := range m {
+		if !slices.Contains(knownKeys, key) {
+			unknown = append(unknown, key)
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	slices.Sort(unknown)
+
+	msg := fmt.Sprintf("unknown setting %s (valid: %s)", strings.Join(unknown, ", "), strings.Join(knownKeys, ", "))
+	for _, key := range unknown {
+		if looksLikeCredential(key) {
+			msg += "; the s3 destination has no credential settings and uses the default AWS credential chain"
+			break
+		}
+	}
+	return errors.New(msg)
+}
+
+// looksLikeCredential reports whether a setting name suggests a secret or an
+// attempt to choose credentials.
+func looksLikeCredential(key string) bool {
+	key = strings.ToLower(key)
+	for _, word := range []string{"key", "secret", "token", "password", "credential", "profile"} {
+		if strings.Contains(key, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// listValue accepts a list as YAML or JSON produce it, or a comma-separated
+// string as a flag does. Entries are trimmed and empty ones dropped.
+func listValue(m map[string]any, key string) ([]string, error) {
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+
+	var items []string
+	switch v := raw.(type) {
+	case string:
+		items = strings.Split(v, ",")
+	case []string:
+		items = v
+	case []any:
+		for _, item := range v {
+			s, isString := item.(string)
+			if !isString {
+				return nil, fmt.Errorf("%s must be a list of strings, got an entry of type %T", key, item)
+			}
+			items = append(items, s)
+		}
+	default:
+		return nil, fmt.Errorf("%s must be a list of strings, got %T", key, raw)
+	}
+
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out, nil
 }

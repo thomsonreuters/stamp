@@ -55,6 +55,20 @@ func (p *AttestorPipeline) Execute(ctx context.Context) error {
 	}
 	logger := p.logger.With(logFields...)
 
+	// Build the destination before any work is done, so a bad bucket name or
+	// setting fails the job at once, not after the attestor has run and signed.
+	// Inside a workflow, the workflow pipeline owns the destinations.
+	if !p.HasWorkflowContext() {
+		if _, err := p.GetDestinationManager(); err != nil {
+			return pkgerrors.WrapWithContext(err, "persist", "get_manager",
+				fmt.Sprintf("failed to set up destination for attestor: %s", p.name)).
+				Suggest(
+					"Check --destination and --destination-set",
+					"Run 'stamp run --help' to see the destination flags",
+				)
+		}
+	}
+
 	logger.InfoContext(ctx, "starting attestor pipeline")
 	p.output.Progress("Generating attestation for %s...", p.name)
 

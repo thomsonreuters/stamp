@@ -28,7 +28,10 @@ type Workflow struct {
 	FailurePolicy string      `yaml:"failure_policy,omitempty" mapstructure:"failure_policy,omitempty"`
 	OutputMode    string      `yaml:"output_mode,omitempty"    mapstructure:"output_mode,omitempty"`
 	Rekor         RekorConfig `yaml:"rekor"                    mapstructure:"rekor"`
-	Attestors     []Attestor  `yaml:"attestors"                mapstructure:"attestors"`
+	// Destinations lists where the workflow's signed attestations are persisted.
+	// When set, it replaces the destination chosen by --persist for this workflow.
+	Destinations []Destination `yaml:"destinations,omitempty"   mapstructure:"destinations,omitempty"`
+	Attestors    []Attestor    `yaml:"attestors"                mapstructure:"attestors"`
 }
 
 // Validate checks that the workflow is valid.
@@ -68,7 +71,39 @@ func (w *Workflow) Validate() error {
 		names[attestor.Name] = true
 	}
 
+	return w.validateDestinations()
+}
+
+// validateDestinations checks the destination entries are well formed. Whether
+// a type exists and its settings are valid is checked when the destinations are
+// built, because that needs the destination registry.
+func (w *Workflow) validateDestinations() error {
+	names := make(map[string]bool, len(w.Destinations))
+	for i, dest := range w.Destinations {
+		if dest.Type == "" {
+			return fmt.Errorf("%w: destination at index %d in workflow %q", ErrEmptyDestinationType, i, w.Name)
+		}
+		if dest.Name == "" {
+			continue
+		}
+		if names[dest.Name] {
+			return fmt.Errorf("%w: %q in workflow %q", ErrDuplicateDestination, dest.Name, w.Name)
+		}
+		names[dest.Name] = true
+	}
 	return nil
+}
+
+// Destination names one place a workflow persists its attestations.
+type Destination struct {
+	// Name identifies the destination in logs and errors. It defaults to the type.
+	Name string `yaml:"name,omitempty"   mapstructure:"name,omitempty"`
+
+	// Type is a registered destination type, such as "file" or "s3".
+	Type string `yaml:"type"             mapstructure:"type"`
+
+	// Config holds the type's settings. See the type's documentation.
+	Config map[string]any `yaml:"config,omitempty" mapstructure:"config,omitempty"`
 }
 
 // RekorConfig controls transparency log upload behavior for a workflow.

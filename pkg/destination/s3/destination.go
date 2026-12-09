@@ -29,7 +29,7 @@
 // carries the union of its members' subjects, and nothing reads one.
 //
 // Settings: bucket (required), region, prefix, endpoint, path_style,
-// max_object_size and timeout.
+// max_object_size, timeout and algorithms.
 package s3
 
 import (
@@ -44,6 +44,7 @@ import (
 	"github.com/aws/smithy-go"
 
 	"github.com/thomsonreuters/stamp/pkg/destination"
+	"github.com/thomsonreuters/stamp/pkg/intoto"
 	"github.com/thomsonreuters/stamp/pkg/store"
 )
 
@@ -55,7 +56,10 @@ var ErrCollectionNotSupported = errors.New(
 	"the s3 destination stores individual attestations only; use output mode \"individual\"")
 
 // Compile-time interface check.
-var _ destination.Destination = (*Destination)(nil)
+var (
+	_ destination.Destination         = (*Destination)(nil)
+	_ destination.CollectionSupporter = (*Destination)(nil)
+)
 
 // opener builds the store for a configuration.
 type opener func(ctx context.Context, cfg store.S3Config) (store.Store, error)
@@ -122,6 +126,10 @@ func (d *Destination) Description() string {
 // SupportsAggregate reports that aggregate mode is not supported: each
 // attestation is its own object.
 func (d *Destination) SupportsAggregate() bool { return false }
+
+// SupportsCollections reports that collection attestations are not stored: a
+// collection carries the union of its members' subjects, and no policy reads one.
+func (d *Destination) SupportsCollections() bool { return false }
 
 // ValidateConfig validates the destination configuration.
 func (d *Destination) ValidateConfig(config map[string]any) error {
@@ -203,6 +211,13 @@ func (d *Destination) GetConfigSchema() []destination.ConfigField {
 			Description: "Largest bundle, in bytes, that will be written.",
 		},
 		{
+			Name:        keyAlgorithms,
+			Type:        "[]string",
+			Required:    false,
+			Description: "Write only these subject digest names (sha256, gitCommit, gitTree). Empty writes every one the statement carries. Set it to match the role's permissions: a writer allowed to put under gitCommit/ only should list gitCommit, because a git attestation also carries a sha256 digest.",
+			Examples:    []string{"gitCommit", "gitCommit,gitTree"},
+		},
+		{
 			Name:        keyTimeout,
 			Type:        "string",
 			Required:    false,
@@ -251,13 +266,39 @@ func (d *Destination) Write(ctx context.Context, attestation *destination.Attest
 	}
 
 	start := time.Now()
-	put, err := st.Put(ctx, attestation.Bundle, attestation.Subjects)
+	put, err := st.Put(ctx, attestation.Bundle, d.subjectsFor(attestation.Subjects))
 	if err != nil {
 		return nil, destination.NewDestinationError(destinationType, "put",
 			fmt.Errorf("failed to store attestation %s: %w", attestation.ID, err), retryable(ctx, err))
 	}
 
 	return resultFrom(put, int64(len(attestation.Bundle)), time.Since(start)), nil
+}
+
+// subjectsFor returns the subjects with only the configured digest names. With
+// none configured it returns them unchanged. A subject left with no digest is
+// dropped, and if nothing remains the store reports there is nothing to key by.
+func (d *Destination) subjectsFor(subjects []intoto.Subject) []intoto.Subject {
+	d.mu.Lock()
+	algorithms := d.config.Algorithms
+	d.mu.Unlock()
+	if len(algorithms) == 0 {
+		return subjects
+	}
+
+	filtered := make([]intoto.Subject, 0, len(subjects))
+	for _, subject := range subjects {
+		digest := make(map[string]string, len(algorithms))
+		for _, algorithm := range algorithms {
+			if value, ok := subject.Digest[algorithm]; ok {
+				digest[algorithm] = value
+			}
+		}
+		if len(digest) > 0 {
+			filtered = append(filtered, intoto.Subject{Name: subject.Name, Digest: digest})
+		}
+	}
+	return filtered
 }
 
 // resultFrom summarizes a store write. The location and ID are those of the

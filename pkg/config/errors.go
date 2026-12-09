@@ -41,4 +41,6 @@ var (
 	ErrDuplicateAttestor    = errors.New("duplicate attestor name")
 	ErrEmptyAttestorName    = errors.New("attestor name is required")
 	ErrEmptyAttestorType    = errors.New("attestor type is required")
+	ErrEmptyDestinationType = errors.New("destination type is required")
+	ErrDuplicateDestination = errors.New("duplicate destination name")
 )

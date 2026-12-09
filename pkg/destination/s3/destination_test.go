@@ -146,6 +146,45 @@ func TestGetConfigSchema(t *testing.T) {
 	}
 }
 
+func TestDestination_DoesNotStoreCollections(t *testing.T) {
+	d := New()
+
+	assert.False(t, d.SupportsCollections())
+	assert.False(t, destination.SupportsCollections(d))
+}
+
+func TestValidateConfig_RejectsUnknownSettings(t *testing.T) {
+	tests := []struct {
+		name       string
+		config     map[string]any
+		wantErr    []string
+		wantNoHint bool
+	}{
+		{"typo", map[string]any{"bucket": "b", "regoin": "us-east-1"}, []string{"unknown setting regoin", "valid: bucket, region"}, true},
+		{"several are sorted", map[string]any{"bucket": "b", "zeta": 1, "alpha": 2}, []string{"unknown setting alpha, zeta"}, true},
+		{"access key", map[string]any{"bucket": "b", "access_key": "AKIA-SECRET-VALUE-1"}, []string{"unknown setting access_key", "no credential settings"}, false},
+		{"secret", map[string]any{"bucket": "b", "secret_access_key": "SECRET-VALUE-2"}, []string{"no credential settings"}, false},
+		{"session token", map[string]any{"bucket": "b", "session_token": "SECRET-VALUE-3"}, []string{"no credential settings"}, false},
+		{"profile", map[string]any{"bucket": "b", "profile": "prod"}, []string{"no credential settings"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := New().ValidateConfig(tt.config)
+
+			require.Error(t, err)
+			for _, want := range tt.wantErr {
+				assert.Contains(t, err.Error(), want)
+			}
+			if tt.wantNoHint {
+				assert.NotContains(t, err.Error(), "credential")
+			}
+			for _, secret := range []string{"AKIA-SECRET-VALUE-1", "SECRET-VALUE-2", "SECRET-VALUE-3"} {
+				assert.NotContains(t, err.Error(), secret, "a value must never appear in an error")
+			}
+		})
+	}
+}
+
 func TestValidateConfig(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -172,6 +211,12 @@ func TestValidateConfig(t *testing.T) {
 		{"size fraction", map[string]any{"bucket": "b", "max_object_size": 1.5}, "whole number"},
 		{"size not a number", map[string]any{"bucket": "b", "max_object_size": "big"}, "whole number"},
 		{"size wrong type", map[string]any{"bucket": "b", "max_object_size": []string{}}, "whole number"},
+		{"algorithms list", map[string]any{"bucket": "b", "algorithms": []any{"gitCommit", "gitTree"}}, ""},
+		{"algorithms strings", map[string]any{"bucket": "b", "algorithms": []string{"sha256"}}, ""},
+		{"algorithms flag form", map[string]any{"bucket": "b", "algorithms": " gitCommit , sha256 "}, ""},
+		{"algorithms unknown name", map[string]any{"bucket": "b", "algorithms": []any{"gitCommit", "sha1"}}, `unsupported digest name "sha1"`},
+		{"algorithms wrong entry", map[string]any{"bucket": "b", "algorithms": []any{"gitCommit", 5}}, "list of strings"},
+		{"algorithms wrong type", map[string]any{"bucket": "b", "algorithms": 5}, "list of strings"},
 		{"timeout invalid", map[string]any{"bucket": "b", "timeout": "soon"}, "duration"},
 		{"timeout zero", map[string]any{"bucket": "b", "timeout": "0s"}, "timeout"},
 		{"timeout wrong type", map[string]any{"bucket": "b", "timeout": 30}, "duration"},
@@ -522,4 +567,142 @@ func TestHealthCheck(t *testing.T) {
 
 	unconfigured := New()
 	require.Error(t, unconfigured.HealthCheck(t.Context()))
+}
+
+func TestAlgorithms_ParsedFromEveryShape(t *testing.T) {
+	for name, raw := range map[string]any{
+		"yaml list": []any{"gitCommit", "gitTree"},
+		"string":    "gitCommit,gitTree",
+		"spaced":    " gitCommit , gitTree ,",
+		"slice":     []string{"gitCommit", "gitTree"},
+	} {
+		cfg, err := configFromMap(map[string]any{"bucket": "b", "algorithms": raw})
+
+		require.NoError(t, err, name)
+		assert.Equal(t, []string{"gitCommit", "gitTree"}, cfg.Algorithms, name)
+	}
+
+	cfg, err := configFromMap(map[string]any{"bucket": "b"})
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Algorithms, "unset means every supported digest")
+}
+
+func gitStatementDigests() map[string]string {
+	return map[string]string{"gitCommit": commitSHA, "sha1": commitSHA, "sha256": imageSHA}
+}
+
+func TestWrite_AlgorithmsLimitWhatIsWritten(t *testing.T) {
+	t.Run("a git attestation carries a sha256 too: all by default", func(t *testing.T) {
+		d, fs := fileBacked(t)
+
+		result, err := d.Write(t.Context(), attestation(`{"n":1}`, gitStatementDigests()))
+
+		require.NoError(t, err)
+		assert.Equal(t, "2", result.Metadata["objects"])
+		got, getErr := fs.Get(t.Context(), "sha256", imageSHA)
+		require.NoError(t, getErr)
+		assert.Len(t, got, 1)
+	})
+
+	t.Run("limited to gitCommit", func(t *testing.T) {
+		fs, err := store.NewFileStore(store.FileConfig{Root: t.TempDir()})
+		require.NoError(t, err)
+		d := New(WithStore(fs))
+		require.NoError(t, d.Configure(map[string]any{"bucket": "b", "algorithms": []any{"gitCommit"}}))
+
+		result, err := d.Write(t.Context(), attestation(`{"n":1}`, gitStatementDigests()))
+
+		require.NoError(t, err)
+		assert.Equal(t, "1", result.Metadata["objects"], "the sha256 digest is not written")
+		assert.Contains(t, result.Location, "gitCommit")
+		got, getErr := fs.Get(t.Context(), "sha256", imageSHA)
+		require.NoError(t, getErr)
+		assert.Empty(t, got, "nothing is written under a digest the role may not write")
+		got, getErr = fs.Get(t.Context(), "gitCommit", commitSHA)
+		require.NoError(t, getErr)
+		assert.Len(t, got, 1)
+	})
+
+	t.Run("nothing left to key by is an error, never a silent skip", func(t *testing.T) {
+		stub := &stubStore{}
+		d := New(WithStore(stub))
+		require.NoError(t, d.Configure(map[string]any{"bucket": "b", "algorithms": "gitTree"}))
+
+		_, err := d.Write(t.Context(), attestation(`{"n":1}`, gitStatementDigests()))
+
+		require.ErrorIs(t, err, store.ErrNoSubjects)
+		assert.False(t, destination.IsRetryable(err))
+	})
+
+	t.Run("the input subjects are not modified", func(t *testing.T) {
+		fs, err := store.NewFileStore(store.FileConfig{Root: t.TempDir()})
+		require.NoError(t, err)
+		d := New(WithStore(fs))
+		require.NoError(t, d.Configure(map[string]any{"bucket": "b", "algorithms": "gitCommit"}))
+		att := attestation(`{"n":1}`, gitStatementDigests())
+
+		_, err = d.Write(t.Context(), att)
+
+		require.NoError(t, err)
+		assert.Len(t, att.Subjects[0].Digest, 3, "other destinations on the same attestation still see every digest")
+	})
+}
+
+// A setting that accepts any value would let a typo or a wrong type through
+// unnoticed. Every setting the schema lists must refuse a value of the wrong type.
+func TestEverySettingRejectsAValueOfTheWrongType(t *testing.T) {
+	wrong := struct{ unexpected bool }{true}
+
+	for _, key := range knownKeys {
+		t.Run(key, func(t *testing.T) {
+			config := map[string]any{"bucket": "b"}
+			config[key] = wrong
+
+			err := New().ValidateConfig(config)
+
+			require.Error(t, err, "%s accepted a value of type %T", key, wrong)
+		})
+	}
+}
+
+func TestSchemaAndKnownSettingsAgree(t *testing.T) {
+	inSchema := map[string]bool{}
+	for _, field := range New().GetConfigSchema() {
+		inSchema[field.Name] = true
+		assert.Contains(t, knownKeys, field.Name, "the schema lists %s, but the destination does not accept it", field.Name)
+	}
+	for _, key := range knownKeys {
+		assert.True(t, inSchema[key], "the destination accepts %s, but the schema does not document it", key)
+	}
+}
+
+func TestConflictingSettingsAreRejected(t *testing.T) {
+	tests := []struct {
+		name   string
+		config map[string]any
+		want   string
+	}{
+		{"bucket and prefix look like one path", map[string]any{"bucket": "b/team", "prefix": "x"}, "not a path or URL"},
+		{"algorithm limited to a name the store cannot key", map[string]any{"bucket": "b", "algorithms": "sha1"}, "unsupported digest name"},
+		{"a size limit and a timeout that cannot both hold", map[string]any{"bucket": "b", "max_object_size": 0, "timeout": "0s"}, "max_object_size"},
+		{"credentials alongside a valid bucket", map[string]any{"bucket": "b", "access_key_id": "x", "secret_access_key": "y"}, "no credential settings"},
+		{"a kms key, which the bucket policy owns", map[string]any{"bucket": "b", "kms_key_id": "k", "encryption": "aws:kms"}, "unknown setting"},
+		{"a key template, which the digest layout replaces", map[string]any{"bucket": "b", "key_template": "${id}.json"}, "unknown setting key_template"},
+		{"a storage class", map[string]any{"bucket": "b", "storage_class": "GLACIER"}, "unknown setting storage_class"},
+		{"overwrite, which a conditional write forbids", map[string]any{"bucket": "b", "overwrite": true}, "unknown setting overwrite"},
+		{"an upload path, which the key layout replaces", map[string]any{"bucket": "b", "path": "./x/${id}"}, "unknown setting path"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := New().ValidateConfig(tt.config)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+
+			// Configure refuses it too, and keeps the working configuration.
+			d := New()
+			require.NoError(t, d.Configure(map[string]any{"bucket": "kept"}))
+			require.Error(t, d.Configure(tt.config))
+			assert.Equal(t, "kept", d.config.Bucket)
+		})
+	}
 }

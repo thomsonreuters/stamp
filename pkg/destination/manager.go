@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -445,6 +446,23 @@ func (m *Manager) writeWithRetry(ctx context.Context, dest Destination, attestat
 	}
 
 	return nil, fmt.Errorf("failed after %d attempts: %w", m.config.RetryPolicy.MaxAttempts, lastErr)
+}
+
+// CollectionDestinations returns the sorted names of the destinations that
+// store collection attestations. Pass them as WriteOptions.Destinations to
+// write a collection only where it is accepted.
+func (m *Manager) CollectionDestinations() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	names := make([]string, 0, len(m.destinations))
+	for name, dest := range m.destinations {
+		if SupportsCollections(dest) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // HealthCheck verifies all destinations are healthy.

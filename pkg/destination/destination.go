@@ -119,6 +119,24 @@ type Destination interface {
 	SupportsAggregate() bool
 }
 
+// CollectionSupporter is implemented by destinations that can say whether they
+// store collection attestations. A destination that does not implement it is
+// assumed to store them. Destinations keyed by subject digest, such as s3,
+// store individual attestations only: a collection carries the union of its
+// members' subjects.
+type CollectionSupporter interface {
+	// SupportsCollections reports whether collection attestations can be written.
+	SupportsCollections() bool
+}
+
+// SupportsCollections reports whether d stores collection attestations.
+func SupportsCollections(d Destination) bool {
+	if supporter, ok := d.(CollectionSupporter); ok {
+		return supporter.SupportsCollections()
+	}
+	return true
+}
+
 // Attestation contains the data to be written to a destination.
 // This structure provides all the information a destination might need
 // for naming, tagging, or organizing the output. All fields are populated

@@ -245,6 +245,12 @@ const (
 	// RunForce enables overwriting existing files when using --persist.
 	RunForce = "commands.run.force"
 
+	// RunDestination selects the destination type --persist writes to. Empty means file.
+	RunDestination = "commands.run.destination"
+
+	// RunDestinationSet holds destination settings (key=value pairs) for --destination.
+	RunDestinationSet = "commands.run.destination_set"
+
 	// RunSet specifies attestor configuration overrides (key=value pairs).
 	RunSet = "commands.run.set"
 
