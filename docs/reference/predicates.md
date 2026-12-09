@@ -287,7 +287,7 @@ This is a project-specific predicate type. The OIDC claim names follow [RFC 7519
 
 - `repository`: numeric id, node id, full name, default branch.
 - `pullRequest`: id, node id, number, URL, `requestor` (author), `baseRef`, and `reviewedRevision.gitCommit` (the head SHA).
-- `landing`: `revision.gitCommit` (landed SHA), `parents`, `mergedAt`, `mergedBy`, `mergeQueueUsed`, `commitSignature` (`verified`, `reason`, optional `verifiedAt`), and optional `method` (`merge`, `fast-forward`, `squash`).
+- `landing`: `revision.gitCommit` (landed SHA), `parents`, `mergedAt`, `mergedBy`, `mergeQueueUsed`, `commitSignature` (`verified`, `reason`, optional `verifiedAt`), and optional `method` (`merge`, `squash`, `rebase`).
 - `reviewPolicy`: `source` (`github-ruleset`), `requirements[]` (one per `pull_request` rule of each applicable ruleset, ordered by ruleset id, with required count, code-owner and last-push flags, and `reviewers[]` resolved to a `team` or `user` plus `minimumApprovals`), and `evaluation` (`available`, `httpStatus` when unavailable, and the rule `suites` whose `after_sha` is the landed commit).
 - `reviews[]`: id, node id, URL, reviewer, state, optional `submittedAt`, `reviewedRevision.gitCommit`, ordered by (`submittedAt`, `id`).
 - `collection`: `mode` (`post-hoc-github-api`) and `collectedAt`.

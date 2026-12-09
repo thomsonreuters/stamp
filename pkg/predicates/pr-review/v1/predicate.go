@@ -29,10 +29,11 @@ const (
 
 	// LandingMethodMerge is a merge commit with two or more parents.
 	LandingMethodMerge = "merge"
-	// LandingMethodFastForward is a landed commit identical to the pull request head.
-	LandingMethodFastForward = "fast-forward"
 	// LandingMethodSquash is a single-parent commit whose title references the pull request number.
 	LandingMethodSquash = "squash"
+	// LandingMethodRebase is a single-parent landed commit identical to the pull request head,
+	// i.e. a rebase-style landing with no merge commit.
+	LandingMethodRebase = "rebase"
 )
 
 // Predicate is the pr-review/v1 predicate.
@@ -85,7 +86,7 @@ type Landing struct {
 	MergedBy        Actor           `json:"mergedBy"         jsonschema:"required"`
 	MergeQueueUsed  bool            `json:"mergeQueueUsed"   jsonschema:"required"`
 	CommitSignature CommitSignature `json:"commitSignature"  jsonschema:"required"`
-	Method          string          `json:"method,omitempty" jsonschema:"enum=merge,enum=fast-forward,enum=squash"`
+	Method          string          `json:"method,omitempty" jsonschema:"enum=merge,enum=squash,enum=rebase"`
 }
 
 // CommitSignature is GitHub's verification result for the landed commit.

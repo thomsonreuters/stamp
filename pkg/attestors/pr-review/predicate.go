@@ -106,23 +106,14 @@ func (r *fieldReader) actor(obj github.Object, src string) prpredicate.Actor {
 	}
 }
 
-// landingMethod classifies the merge only when GitHub's response makes it unambiguous; otherwise it returns "".
+// landingMethod extracts the landed commit title and classifies the landing; see prpredicate.LandingMethod.
 func (r *fieldReader) landingMethod(parentCount int, landedSHA, headSHA string, number int64, commitData github.Object) string {
 	if r.err != nil {
 		return ""
 	}
-	if parentCount >= 2 {
-		return prpredicate.LandingMethodMerge
-	}
-	if landedSHA == headSHA {
-		return prpredicate.LandingMethodFastForward
-	}
 	message := r.str(commitData, "commit.commit", "message")
 	title, _, _ := strings.Cut(message, "\n")
-	if parentCount == 1 && strings.Contains(strings.TrimSuffix(title, "\r"), fmt.Sprintf("(#%d)", number)) {
-		return prpredicate.LandingMethodSquash
-	}
-	return ""
+	return prpredicate.LandingMethod(parentCount, landedSHA, headSHA, number, strings.TrimSuffix(title, "\r"))
 }
 
 func mergeQueueUsed(timeline []github.Object) bool {

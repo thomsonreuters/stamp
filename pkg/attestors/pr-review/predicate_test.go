@@ -39,11 +39,11 @@ func TestLandingMethod(t *testing.T) {
 			want: prpredicate.LandingMethodMerge,
 		},
 		{
-			name: "fast-forward",
+			name: "rebase (landed equals head)",
 			mutate: func(f *fixture) {
 				sub(f.pullRequest, "head")["sha"] = f.pullRequest["merge_commit_sha"]
 			},
-			want: prpredicate.LandingMethodFastForward,
+			want: prpredicate.LandingMethodRebase,
 		},
 		{
 			name: "pr number only in body",

@@ -217,7 +217,7 @@ A single subject: the repository HTML URL with digest `gitCommit` set to the pul
 - Rulesets apply when `target=branch`, `enforcement=active`, an `include` pattern matches the base branch, and no `exclude` pattern does. Matching is exact: `~ALL`, `~DEFAULT_BRANCH`, `refs/heads/<base>`, or `<base>`. Glob patterns such as `refs/heads/release/*` are not expanded.
 - Required reviewers are resolved by numeric ID through `GET /organizations/{org_id}/team/{id}` and `GET /user/{id}`. Current team membership is not checked.
 - A 404 from the rule-suites endpoint records `reviewPolicy.evaluation.available: false` with `httpStatus: 404`. Any other error fails the run.
-- `landing.method` is `merge` (two or more parents), `fast-forward` (landed SHA equals head SHA), or `squash` (one parent and `(#<number>)` in the commit title). Otherwise it is omitted.
+- `landing.method` is `merge` (two or more parents), `rebase` (landed SHA equals head SHA), or `squash` (one parent and `(#<number>)` in the commit title). Otherwise it is omitted.
 
 ### Prerequisites
 
