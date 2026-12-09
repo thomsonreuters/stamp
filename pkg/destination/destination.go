@@ -32,6 +32,8 @@ package destination
 import (
 	"context"
 	"time"
+
+	"github.com/thomsonreuters/stamp/pkg/intoto"
 )
 
 // Destination represents an output backend for attestations.
@@ -137,6 +139,11 @@ type Attestation struct {
 	// Bundle holds the serialized sigstore Bundle v0.3. Destinations
 	// persist these bytes verbatim.
 	Bundle []byte
+
+	// Subjects are the in-toto statement subjects the bundle attests to.
+	// Destinations that key objects by subject digest (e.g. S3) use these;
+	// for collection attestations this is the union of the members' subjects.
+	Subjects []intoto.Subject
 
 	// Timestamp is when the attestation was generated
 	Timestamp time.Time

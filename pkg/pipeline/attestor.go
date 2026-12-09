@@ -321,6 +321,12 @@ func (p *AttestorPipeline) handlePersistOutput(ctx context.Context, result Signe
 		predicateType = attestor.PredicateURI()
 	}
 
+	subjects, err := SubjectsFromStatement(result.StatementJSON)
+	if err != nil {
+		return pkgerrors.WrapWithContext(err, "persist", "subjects",
+			fmt.Sprintf("failed to read subjects for attestor: %s", p.name))
+	}
+
 	sha := sha256.Sum256(result.BundleJSON)
 
 	attestation := &destination.Attestation{
@@ -328,6 +334,7 @@ func (p *AttestorPipeline) handlePersistOutput(ctx context.Context, result Signe
 		AttestorID:    p.name,
 		PredicateType: predicateType,
 		Bundle:        result.BundleJSON,
+		Subjects:      subjects,
 		Timestamp:     time.Now(),
 		SHA256:        hex.EncodeToString(sha[:]),
 		WorkflowName:  p.workflow,

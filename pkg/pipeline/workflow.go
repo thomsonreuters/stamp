@@ -533,6 +533,12 @@ func (p *WorkflowPipeline) persistIndividualAttestations(ctx context.Context, ma
 			continue
 		}
 
+		subjects, err := SubjectsFromStatement(result.StatementJSON)
+		if err != nil {
+			return pkgerrors.WrapWithContext(err, "persist", "subjects",
+				fmt.Sprintf("failed to read subjects for attestor: %s", result.AttestorName))
+		}
+
 		sum := sha256.Sum256(result.BundleJSON)
 
 		attestation := &destination.Attestation{
@@ -540,6 +546,7 @@ func (p *WorkflowPipeline) persistIndividualAttestations(ctx context.Context, ma
 			AttestorID:    result.AttestorName,
 			PredicateType: result.PredicateType,
 			Bundle:        result.BundleJSON,
+			Subjects:      subjects,
 			Timestamp:     time.Now(),
 			SHA256:        hex.EncodeToString(sum[:]),
 			WorkflowName:  p.name,
@@ -583,6 +590,12 @@ func (p *WorkflowPipeline) persistCollection(ctx context.Context, manager *desti
 		return nil
 	}
 
+	subjects, err := SubjectsFromStatement(collection.StatementJSON)
+	if err != nil {
+		return pkgerrors.WrapWithContext(err, "persist", "collection_subjects",
+			"failed to read subjects for collection attestation")
+	}
+
 	sum := sha256.Sum256(collection.BundleJSON)
 
 	attestation := &destination.Attestation{
@@ -590,6 +603,7 @@ func (p *WorkflowPipeline) persistCollection(ctx context.Context, manager *desti
 		AttestorID:    "collection",
 		PredicateType: collectionv1.CollectionV1URI,
 		Bundle:        collection.BundleJSON,
+		Subjects:      subjects,
 		Timestamp:     time.Now(),
 		SHA256:        hex.EncodeToString(sum[:]),
 		WorkflowName:  p.name,

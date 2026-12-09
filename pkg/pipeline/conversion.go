@@ -71,3 +71,13 @@ func CreateStructuredCollectionStatement(name string, statements [][]byte) (*int
 
 	return collectionStatement, nil
 }
+
+// SubjectsFromStatement returns the subjects of a serialized in-toto Statement.
+func SubjectsFromStatement(statementJSON []byte) ([]intoto.Subject, error) {
+	var stmt intoto.Statement
+	if err := json.Unmarshal(statementJSON, &stmt); err != nil {
+		return nil, pkgerrors.WrapWithContext(err, "conversion", "unmarshal_statement",
+			"failed to unmarshal in-toto statement for subjects")
+	}
+	return stmt.Subject, nil
+}
