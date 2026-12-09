@@ -271,6 +271,15 @@ func TestSchema_ValidatesPredicates(t *testing.T) {
 			value["onboardingTime"] = "2026-11-11T20:00:00+01:00"
 		}},
 		{name: "unknown field", mutate: func(value map[string]any) { value["unexpected"] = true }},
+		{name: "unknown bypass actor field", mutate: func(value map[string]any) {
+			value["bypassActors"] = []any{map[string]any{
+				"actorType":    "team",
+				"actorID":      "42",
+				"bypassModes":  []any{"always"},
+				"bypassScopes": []any{"force_push"},
+				"unexpected":   true,
+			}}
+		}},
 		{name: "reonboarding without incident", mutate: func(value map[string]any) { value["reonboarding"] = true }},
 		{name: "incident without reonboarding", mutate: func(value map[string]any) { value["incidentReference"] = "INC-1" }},
 		{name: "false reonboarding", mutate: func(value map[string]any) {
