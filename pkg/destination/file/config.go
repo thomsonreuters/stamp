@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -139,47 +140,86 @@ func (c *Config) ResolvePath(attestation *destination.Attestation, workflowName 
 	return path
 }
 
-// configFromMap converts a configuration map to a Config struct.
-func configFromMap(configMap map[string]any) *Config {
+// knownKeys lists every setting the file destination accepts.
+var knownKeys = []string{
+	"path", "permissions", "create_dirs", "overwrite", "compression",
+	"pretty", "atomic_writes", "format", "aggregate", "metadata",
+}
+
+// configFromMap converts a configuration map to a Config. A setting the
+// destination does not have, or one of the wrong type, is an error: ignoring it
+// would write the attestation somewhere the user did not ask for, for example
+// to the default path when "path" is misspelled.
+func configFromMap(configMap map[string]any) (*Config, error) {
+	if err := rejectUnknownKeys(configMap); err != nil {
+		return nil, err
+	}
+
 	config := DefaultConfig()
-
-	if path, ok := configMap["path"].(string); ok {
-		config.Path = path
+	for _, field := range []struct {
+		key string
+		dst *string
+	}{
+		{"path", &config.Path},
+		{"permissions", &config.Permissions},
+		{"compression", &config.Compression},
+		{"format", &config.Format},
+	} {
+		if err := setValue(configMap, field.key, field.dst); err != nil {
+			return nil, err
+		}
+	}
+	for _, field := range []struct {
+		key string
+		dst *bool
+	}{
+		{"create_dirs", &config.CreateDirs},
+		{"overwrite", &config.Overwrite},
+		{"pretty", &config.Pretty},
+		{"atomic_writes", &config.AtomicWrites},
+		{"aggregate", &config.Aggregate},
+	} {
+		if err := setValue(configMap, field.key, field.dst); err != nil {
+			return nil, err
+		}
 	}
 
-	if permissions, ok := configMap["permissions"].(string); ok {
-		config.Permissions = permissions
+	if raw, ok := configMap["metadata"]; ok && raw != nil {
+		if _, isMap := raw.(map[string]any); !isMap {
+			return nil, fmt.Errorf("metadata must be a map, got %T", raw)
+		}
 	}
-
-	if createDirs, ok := configMap["create_dirs"].(bool); ok {
-		config.CreateDirs = createDirs
-	}
-
-	if overwrite, ok := configMap["overwrite"].(bool); ok {
-		config.Overwrite = overwrite
-	}
-
-	if compression, ok := configMap["compression"].(string); ok {
-		config.Compression = compression
-	}
-
-	if pretty, ok := configMap["pretty"].(bool); ok {
-		config.Pretty = pretty
-	}
-
-	if atomicWrites, ok := configMap["atomic_writes"].(bool); ok {
-		config.AtomicWrites = atomicWrites
-	}
-
-	if format, ok := configMap["format"].(string); ok {
-		config.Format = format
-	}
-
-	if aggregate, ok := configMap["aggregate"].(bool); ok {
-		config.Aggregate = aggregate
-	}
-
 	config.Metadata = destination.ParseMetadataConfig(configMap)
 
-	return config
+	return config, nil
+}
+
+// setValue copies m[key] to dst when it is present, and fails if its type is wrong.
+func setValue[T any](m map[string]any, key string, dst *T) error {
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	value, ok := raw.(T)
+	if !ok {
+		var want T
+		return fmt.Errorf("%s must be %T, got %T", key, want, raw)
+	}
+	*dst = value
+	return nil
+}
+
+// rejectUnknownKeys fails on a setting the file destination does not have.
+func rejectUnknownKeys(m map[string]any) error {
+	var unknown []string
+	for key := range m {
+		if !slices.Contains(knownKeys, key) {
+			unknown = append(unknown, key)
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	slices.Sort(unknown)
+	return fmt.Errorf("unknown setting %s (valid: %s)", strings.Join(unknown, ", "), strings.Join(knownKeys, ", "))
 }
