@@ -130,20 +130,36 @@ func (p *BasePipeline) GetDestinationManager() (*destination.Manager, error) {
 	return manager, nil
 }
 
-// checkDestinationSettingsHavePersist rejects --destination and
-// --destination-set when persist is switched off. The flag constraints only
-// ask whether --persist was given, so --persist=false would pass them and the
-// destination would be dropped without a word.
+// checkDestinationSettingsHavePersist rejects the persist-only settings when
+// persist is switched off: --destination, --destination-set, --template and
+// --force. The flag constraints only ask whether --persist was given, so
+// --persist=false would pass them and the settings would be dropped without a
+// word, leaving the user to believe the attestation was saved.
 func (p *BasePipeline) checkDestinationSettingsHavePersist() error {
 	if p.config.GetBool(flags.RunPersist) {
 		return nil
 	}
-	if p.config.GetString(flags.RunDestination) == "" && len(p.config.GetStringSlice(flags.RunDestinationSet)) == 0 {
+
+	var given []string
+	if p.config.GetString(flags.RunDestination) != "" {
+		given = append(given, "--destination")
+	}
+	if len(p.config.GetStringSlice(flags.RunDestinationSet)) > 0 {
+		given = append(given, "--destination-set")
+	}
+	if p.config.GetString(flags.RunTemplate) != "" {
+		given = append(given, "--template")
+	}
+	if p.config.GetBool(flags.RunForce) {
+		given = append(given, "--force")
+	}
+	if len(given) == 0 {
 		return nil
 	}
+
+	names := strings.Join(given, " and ")
 	return pkgerrors.NewWithContext("pipeline", "persist_destination",
-		"--destination and --destination-set were given, but persist is off; "+
-			"nothing would be written. Use --persist, or remove them")
+		fmt.Sprintf("%s given, but persist is off; nothing would be written. Use --persist, or remove %s", names, names))
 }
 
 // UseDestinations persists to the given destinations in place of the one

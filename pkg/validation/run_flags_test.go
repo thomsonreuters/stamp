@@ -136,5 +136,12 @@ func TestRunFlags_ValidCombinationsAreAccepted(t *testing.T) {
 // TestGetDestinationManager_DestinationSettingsNeedPersist in pkg/pipeline.
 // If the constraint ever learns to look at the value, this test should flip.
 func TestRunFlags_PersistFalseSatisfiesRequires(t *testing.T) {
-	assert.NoError(t, runConstraints(t, "--attestor", "git", "--persist=false", "--destination", "s3"))
+	for _, extra := range [][]string{
+		{"--destination", "s3"},
+		{"--template", "./out/${id}.json"},
+		{"--force"},
+	} {
+		args := append([]string{"--attestor", "git", "--persist=false"}, extra...)
+		assert.NoError(t, runConstraints(t, args...), "%v", extra)
+	}
 }

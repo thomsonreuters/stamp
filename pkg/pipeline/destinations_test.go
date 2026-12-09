@@ -412,24 +412,58 @@ func persistOn(extra map[string]any) *BasePipeline {
 func TestGetDestinationManager_DestinationSettingsNeedPersist(t *testing.T) {
 	// --persist=false is "set", so the flag constraints let these through. The
 	// pipeline must not: nothing would be written, and nobody would be told.
-	conflicting := map[string]map[string]any{
-		"destination":              {flags.RunDestination: "s3"},
-		"destination settings":     {flags.RunDestinationSet: []string{"bucket=b"}},
-		"both":                     {flags.RunDestination: "s3", flags.RunDestinationSet: []string{"bucket=b"}},
-		"destination file as well": {flags.RunDestination: "file"},
+	conflicting := []struct {
+		name     string
+		values   map[string]any
+		mentions []string
+	}{
+		{"destination", map[string]any{flags.RunDestination: "s3"}, []string{"--destination"}},
+		{"destination settings", map[string]any{flags.RunDestinationSet: []string{"bucket=b"}}, []string{"--destination-set"}},
+		{"both", map[string]any{flags.RunDestination: "s3", flags.RunDestinationSet: []string{"bucket=b"}},
+			[]string{"--destination", "--destination-set"}},
+		{"destination file as well", map[string]any{flags.RunDestination: "file"}, []string{"--destination"}},
+		{"template", map[string]any{flags.RunTemplate: "./out/${id}.json"}, []string{"--template"}},
+		{"force", map[string]any{flags.RunForce: true}, []string{"--force"}},
+		{"template and force", map[string]any{flags.RunTemplate: "./out/${id}.json", flags.RunForce: true},
+			[]string{"--template", "--force"}},
+		{"everything", map[string]any{
+			flags.RunDestination: "s3", flags.RunDestinationSet: []string{"bucket=b"},
+			flags.RunTemplate: "./x", flags.RunForce: true,
+		}, []string{"--destination", "--destination-set", "--template", "--force"}},
 	}
-	for name, values := range conflicting {
-		t.Run(name, func(t *testing.T) {
-			values[flags.RunPersist] = false
+	for _, tt := range conflicting {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.values[flags.RunPersist] = false
 
-			m, err := basePipeline(configWith(values)).GetDestinationManager()
+			m, err := basePipeline(configWith(tt.values)).GetDestinationManager()
 
 			require.Error(t, err)
 			assert.Nil(t, m)
 			assert.Contains(t, err.Error(), "persist is off")
-			assert.Contains(t, err.Error(), "--destination")
+			for _, flag := range tt.mentions {
+				assert.Contains(t, err.Error(), flag)
+			}
 		})
 	}
+
+	t.Run("the message names only what was given", func(t *testing.T) {
+		_, err := basePipeline(configWith(map[string]any{
+			flags.RunPersist: false, flags.RunTemplate: "./x", flags.RunForce: true,
+		})).GetDestinationManager()
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--template and --force")
+		assert.NotContains(t, err.Error(), "--destination")
+	})
+
+	t.Run("force=false and an empty template are not settings", func(t *testing.T) {
+		m, err := basePipeline(configWith(map[string]any{
+			flags.RunPersist: false, flags.RunForce: false, flags.RunTemplate: "",
+		})).GetDestinationManager()
+
+		require.NoError(t, err)
+		assert.Nil(t, m)
+	})
 
 	t.Run("persist never mentioned", func(t *testing.T) {
 		_, err := basePipeline(configWith(map[string]any{flags.RunDestination: "s3"})).GetDestinationManager()
