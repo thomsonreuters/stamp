@@ -26,4 +26,5 @@ import (
 	_ "github.com/thomsonreuters/stamp/pkg/attestors/pr-review"
 	_ "github.com/thomsonreuters/stamp/pkg/attestors/sbom"
 	_ "github.com/thomsonreuters/stamp/pkg/attestors/scanresult"
+	_ "github.com/thomsonreuters/stamp/pkg/attestors/source-provenance"
 )
