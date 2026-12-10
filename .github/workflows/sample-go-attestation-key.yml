@@ -1,0 +1,105 @@
+# Copyright 2026 Thomson Reuters
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Sample Go attestation (key-based)
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload-to-rekor:
+        description: Rekor upload mode (auto skips Rekor for key-based signing)
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
+        default: auto
+      build-config:
+        description: Build spec path (use a missing file to test shredding after a failed build)
+        type: string
+        default: .slsa-goreleaser.yml
+  # TEMPORARY: lets the workflow run from the feature branch before it
+  # reaches the default branch. Remove before merging.
+  push:
+    branches:
+      - feature/96110_gobuilder_slsa
+    paths:
+      - .github/workflows/sample-go-attestation-key.yml
+
+permissions:
+  contents: read
+
+jobs:
+  provenance:
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/reusable-go-attestation.yml
+    with:
+      build-config: ${{ inputs.build-config || '.slsa-goreleaser.yml' }}
+      upload-to-rekor: ${{ inputs.upload-to-rekor || 'auto' }}
+      artifact-name: go-provenance-key
+    secrets:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      SIGNING_KEY_PUBLIC: ${{ secrets.SIGNING_KEY_PUBLIC }}
+      SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+
+  verify:
+    name: Verify provenance (public key)
+    needs: provenance
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.provenance.outputs.artifact-name }}
+          path: attestations
+
+      - name: Install stamp (checksum verified)
+        env:
+          VERSION: "1.0.1"
+        run: |
+          set -euo pipefail
+          archive="stamp_${VERSION}_linux_amd64.tar.gz"
+          checksums="stamp_${VERSION}_checksums.txt"
+          base="https://github.com/thomsonreuters/stamp/releases/download/v${VERSION}"
+          cd "${RUNNER_TEMP}"
+          curl -fsSL -O "${base}/${archive}"
+          curl -fsSL -O "${base}/${checksums}"
+          grep " ${archive}\$" "${checksums}" | sha256sum -c -
+          tar -xzf "${archive}" stamp
+          echo "${RUNNER_TEMP}" >> "$GITHUB_PATH"
+
+      - name: Verify with stamp
+        env:
+          PUBLIC_KEY: ${{ secrets.SIGNING_KEY_PUBLIC }}
+          SUBJECT_DIGEST: ${{ needs.provenance.outputs.subject-digest }}
+          REKOR_MODE: ${{ inputs.upload-to-rekor || 'auto' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${SUBJECT_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::unexpected subject-digest output: ${SUBJECT_DIGEST}"
+            exit 1
+          fi
+          pub="${RUNNER_TEMP}/verify.pub"
+          printf '%s\n' "${PUBLIC_KEY}" > "${pub}"
+          bundle=$(find attestations -name '*.sigstore.json' -type f -print -quit)
+          args=("${bundle}" --public-key "${pub}")
+          # auto means no Rekor upload for key-based signing.
+          if [[ "${REKOR_MODE}" == "true" ]]; then
+            args+=(--rekor)
+          fi
+          stamp verify "${args[@]}"
