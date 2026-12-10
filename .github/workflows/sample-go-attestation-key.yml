@@ -103,3 +103,86 @@ jobs:
             args+=(--rekor)
           fi
           stamp verify "${args[@]}"
+
+  # TEMPORARY test cases for upload-to-rekor. Remove before merging.
+  # case-rekor-no-public and case-build-fails are EXPECTED to fail; inspect
+  # their logs instead of the run result.
+  case-rekor-true:
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/reusable-go-attestation.yml
+    with:
+      build-config: .slsa-goreleaser.yml
+      upload-to-rekor: ${{ 'true' }}
+      artifact-name: go-provenance-key-rekor
+    secrets:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      SIGNING_KEY_PUBLIC: ${{ secrets.SIGNING_KEY_PUBLIC }}
+      SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+
+  verify-rekor-true:
+    name: Verify key-signed bundle with Rekor
+    needs: case-rekor-true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.case-rekor-true.outputs.artifact-name }}
+          path: attestations
+
+      - name: Install stamp (checksum verified)
+        env:
+          VERSION: "1.0.1"
+        run: |
+          set -euo pipefail
+          archive="stamp_${VERSION}_linux_amd64.tar.gz"
+          checksums="stamp_${VERSION}_checksums.txt"
+          base="https://github.com/thomsonreuters/stamp/releases/download/v${VERSION}"
+          cd "${RUNNER_TEMP}"
+          curl -fsSL -O "${base}/${archive}"
+          curl -fsSL -O "${base}/${checksums}"
+          grep " ${archive}\$" "${checksums}" | sha256sum -c -
+          tar -xzf "${archive}" stamp
+          echo "${RUNNER_TEMP}" >> "$GITHUB_PATH"
+
+      - name: Verify with stamp --rekor
+        env:
+          PUBLIC_KEY: ${{ secrets.SIGNING_KEY_PUBLIC }}
+        run: |
+          set -euo pipefail
+          pub="${RUNNER_TEMP}/verify.pub"
+          printf '%s\n' "${PUBLIC_KEY}" > "${pub}"
+          bundle=$(find attestations -name '*.sigstore.json' -type f -print -quit)
+          stamp verify "${bundle}" --public-key "${pub}" --rekor
+
+  # Expected to FAIL early: Rekor upload requested without the public key.
+  case-rekor-no-public:
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/reusable-go-attestation.yml
+    with:
+      build-config: .slsa-goreleaser.yml
+      upload-to-rekor: ${{ 'true' }}
+      artifact-name: go-provenance-key-nopub
+    secrets:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+
+  # Expected to FAIL at the build; the shred step must still run.
+  case-build-fails:
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/reusable-go-attestation.yml
+    with:
+      build-config: does-not-exist.yml
+      artifact-name: go-provenance-key-fail
+    secrets:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      SIGNING_KEY_PUBLIC: ${{ secrets.SIGNING_KEY_PUBLIC }}
+      SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
