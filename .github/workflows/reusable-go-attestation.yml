@@ -305,8 +305,9 @@ jobs:
             fi
             args+=(--public-key "${PUBLIC_KEY_PATH}")
           else
-            # Callers pin the exact workflow identity with --expected-san; see the how-to.
+            # stamp requires SAN criteria whenever an identity is checked
             args+=(--expected-issuer https://token.actions.githubusercontent.com)
+            args+=(--expected-san-regex '^https://github\.com/[^/]+/[^/]+/\.github/workflows/reusable-go-attestation\.yml@.+$')
           fi
           stamp "${args[@]}"
 

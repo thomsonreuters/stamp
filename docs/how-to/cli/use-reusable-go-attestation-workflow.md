@@ -160,8 +160,10 @@ flags. See [Verify an attestation](verify-attestation.md).
 
 The workflow also runs `stamp verify` on its own output. For keyless signing
 that check confirms the signature, the certificate chain, the Rekor inclusion
-proof and the GitHub OIDC issuer, but not which workflow signed. Pin the
-workflow identity in your own verification step as shown above.
+proof, the GitHub OIDC issuer and that the certificate subject is this workflow
+file. It leaves the repository and ref open, because they depend on who calls
+the workflow. Pin the exact identity in your own verification step as shown
+above.
 
 ## Trust model
 
