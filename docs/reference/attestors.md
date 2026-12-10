@@ -231,6 +231,7 @@ A single subject for the built binary:
 ### See also
 
 - Predicate shape: [predicates.md#provenance-slsa-v1](./predicates.md#provenance-slsa-v1)
+- Run it from GitHub Actions with the [reusable workflow](../how-to/cli/use-reusable-go-attestation-workflow.md).
 - Environment detection lives in the `pkg/buildenv` package.
 
 ---
