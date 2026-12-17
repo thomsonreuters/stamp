@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -36,6 +38,31 @@ import (
 	"github.com/thomsonreuters/stamp/pkg/intoto"
 	"github.com/thomsonreuters/stamp/pkg/store"
 )
+
+// hangLimit is how long a hanging fake waits for the context before giving up. It
+// only matters when the store under test ignores its timeout: the test then
+// fails with a clear message in seconds instead of hanging until go test's own
+// timeout.
+const hangLimit = 5 * time.Second
+
+// shortTimeout is a store timeout that is real but small. A test that needs a
+// timeout to fire makes the fake hang, so the timeout is the only way out, and
+// does not depend on how fine the platform's timers are.
+const shortTimeout = 50 * time.Millisecond
+
+// waitForContext blocks until ctx ends when the fake is set to hang, and returns
+// the context's error. Otherwise it does nothing.
+func (f *fakeS3) waitForContext(ctx context.Context) error {
+	if !f.hang {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(hangLimit):
+		return errors.New("fake S3: the store did not apply its timeout")
+	}
+}
 
 // apiError builds an error shaped like the SDK's: an HTTP response error
 // wrapping a smithy API error.
@@ -68,6 +95,10 @@ type fakeS3 struct {
 	getBytes  func(key string, stored []byte) []byte
 	noToken   bool
 	putAttemp map[string]int
+
+	// hang makes every request wait for its context to end, as a request that
+	// never completes would. Tests use it to check that the store applies its timeout.
+	hang bool
 }
 
 func newFakeS3() *fakeS3 {
@@ -76,6 +107,9 @@ func newFakeS3() *fakeS3 {
 
 func (f *fakeS3) PutObject(ctx context.Context, in *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := f.waitForContext(ctx); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
@@ -110,6 +144,9 @@ func (f *fakeS3) GetObject(ctx context.Context, in *s3.GetObjectInput, _ ...func
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := f.waitForContext(ctx); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -129,6 +166,9 @@ func (f *fakeS3) GetObject(ctx context.Context, in *s3.GetObjectInput, _ ...func
 
 func (f *fakeS3) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := f.waitForContext(ctx); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()

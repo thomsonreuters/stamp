@@ -15,11 +15,11 @@
 package store_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/stretchr/testify/assert"
@@ -312,14 +312,18 @@ func TestS3Store_HealthCheck(t *testing.T) {
 	assert.Contains(t, err.Error(), testBucket)
 }
 
+// The fake hangs until its context ends, so the only way a call returns is the
+// store's own timeout firing. A nanosecond timeout would instead race the
+// platform's timer resolution, and lose on Windows.
 func TestS3Store_TimeoutBoundsOperations(t *testing.T) {
 	fake := newFakeS3()
-	s := newS3Store(t, fake, store.S3Config{Timeout: time.Nanosecond})
-	time.Sleep(time.Millisecond)
+	fake.hang = true
+	s := newS3Store(t, fake, store.S3Config{Timeout: shortTimeout})
 
 	_, err := s.Get(t.Context(), "sha256", imageValue)
-	require.Error(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "a Get that cannot finish gives up at the timeout")
 
 	_, err = s.Put(t.Context(), []byte(`{"n":1}`), imageSubject())
-	require.Error(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "so does a Put")
+	assert.Empty(t, fake.keys(), "a write that timed out stored nothing")
 }

@@ -227,8 +227,9 @@ func TestS3Store_ObservesListFailure(t *testing.T) {
 
 func TestS3Store_TimeoutIsClassifiedAsCanceled(t *testing.T) {
 	rec := &eventLog{}
-	s := newS3Store(t, newFakeS3(), store.S3Config{Timeout: time.Nanosecond, Observer: rec})
-	time.Sleep(time.Millisecond)
+	fake := newFakeS3()
+	fake.hang = true
+	s := newS3Store(t, fake, store.S3Config{Timeout: shortTimeout, Observer: rec})
 
 	_, err := s.Get(t.Context(), "sha256", imageValue)
 
