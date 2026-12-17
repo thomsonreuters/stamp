@@ -282,30 +282,12 @@ func putOptions(attestation *destination.Attestation) []store.PutOption {
 	return []store.PutOption{store.WithMetadata(map[string]string{store.MetadataPredicateType: attestation.PredicateType})}
 }
 
-// subjectsFor returns the subjects with only the configured digest names. With
-// none configured it returns them unchanged. A subject left with no digest is
-// dropped, and if nothing remains the store reports there is nothing to key by.
+// subjectsFor returns the subjects with only the configured digest names.
 func (d *Destination) subjectsFor(subjects []intoto.Subject) []intoto.Subject {
 	d.mu.Lock()
 	algorithms := d.config.Algorithms
 	d.mu.Unlock()
-	if len(algorithms) == 0 {
-		return subjects
-	}
-
-	filtered := make([]intoto.Subject, 0, len(subjects))
-	for _, subject := range subjects {
-		digest := make(map[string]string, len(algorithms))
-		for _, algorithm := range algorithms {
-			if value, ok := subject.Digest[algorithm]; ok {
-				digest[algorithm] = value
-			}
-		}
-		if len(digest) > 0 {
-			filtered = append(filtered, intoto.Subject{Name: subject.Name, Digest: digest})
-		}
-	}
-	return filtered
+	return store.FilterSubjects(subjects, algorithms)
 }
 
 // resultFrom summarizes a store write. The location and ID are those of the

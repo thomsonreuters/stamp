@@ -171,6 +171,22 @@ commands:
     destination_set: ["bucket=my-bucket"]            # RunDestinationSet
     template: "/path/template"                       # RunTemplate
 
+  store:
+    dir: "/path/to/store"                            # StoreDir (exclusive with bucket)
+    bucket: "my-attestations"                        # StoreBucket (exclusive with dir)
+    region: "us-east-1"                              # StoreRegion (needs bucket)
+    prefix: "team-1/prod"                            # StorePrefix
+    endpoint: "https://s3.example.org"               # StoreEndpoint (needs bucket)
+    path_style: false                                # StorePathStyle (needs bucket)
+    no_hard_links: false                             # StoreNoHardLinks (needs dir)
+    max_object_size: 0                               # StoreMaxObjectSize (0 takes the default)
+    max_objects: 0                                   # StoreMaxObjects (0 takes the default)
+    put:
+      algorithm: ["gitCommit"]                       # StorePutAlgorithm
+    get:
+      subject: ["gitCommit:<sha>"]                   # StoreGetSubject
+      output_dir: "/path/to/evidence"                # StoreGetOutputDir
+
   verify:
     public_key: "/path/to/public.key"                # VerifyPublicKey
     output_file: "/path/to/result.json"              # VerifyOutputFile

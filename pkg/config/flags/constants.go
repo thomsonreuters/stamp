@@ -268,6 +268,42 @@ const (
 
 	// RunContinueOnError continues execution on errors.
 	RunContinueOnError = "commands.run.continue_on_error"
+
+	// StoreDir selects a filesystem store and gives its root directory.
+	StoreDir = "commands.store.dir"
+
+	// StoreBucket selects an S3 store and names its bucket.
+	StoreBucket = "commands.store.bucket"
+
+	// StoreRegion is the region of the S3 bucket.
+	StoreRegion = "commands.store.region"
+
+	// StorePrefix is an optional key prefix inside the store.
+	StorePrefix = "commands.store.prefix"
+
+	// StoreEndpoint overrides the S3 endpoint, for S3-compatible stores.
+	StoreEndpoint = "commands.store.endpoint"
+
+	// StorePathStyle selects path-style S3 addressing.
+	StorePathStyle = "commands.store.path_style"
+
+	// StoreNoHardLinks makes a filesystem store write without hard links.
+	StoreNoHardLinks = "commands.store.no_hard_links"
+
+	// StoreMaxObjectSize is the largest bundle, in bytes, the store reads or writes. Zero takes the default.
+	StoreMaxObjectSize = "commands.store.max_object_size"
+
+	// StoreMaxObjects is the most bundles a single digest may hold before a read fails. Zero takes the default.
+	StoreMaxObjects = "commands.store.max_objects"
+
+	// StorePutAlgorithm limits which subject digest names `stamp store put` writes.
+	StorePutAlgorithm = "commands.store.put.algorithm"
+
+	// StoreGetSubject lists the subject digests `stamp store get` looks up, as algorithm:value.
+	StoreGetSubject = "commands.store.get.subject"
+
+	// StoreGetOutputDir is the directory `stamp store get` writes bundles to.
+	StoreGetOutputDir = "commands.store.get.output_dir"
 )
 
 // ============================================================================

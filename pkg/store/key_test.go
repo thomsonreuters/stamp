@@ -221,3 +221,54 @@ func TestAlgorithms_ReturnsCopy(t *testing.T) {
 	assert.Equal(t, "sha256", Algorithms()[0])
 	assert.ElementsMatch(t, []string{"sha256", "gitCommit", "gitTree"}, Algorithms())
 }
+
+func TestFilterSubjects(t *testing.T) {
+	subjects := []intoto.Subject{
+		{Name: "git", Digest: map[string]string{"gitCommit": commitSHA, "sha1": commitSHA, "sha256": imageSHA}},
+		{Name: "image", Digest: map[string]string{"sha256": imageSHA}},
+		{Name: "run", Digest: map[string]string{"run_id": "1"}},
+	}
+
+	t.Run("no names leaves them as they are", func(t *testing.T) {
+		assert.Equal(t, subjects, FilterSubjects(subjects, nil))
+		assert.Equal(t, subjects, FilterSubjects(subjects, []string{}))
+	})
+
+	t.Run("keeps only the digests asked for", func(t *testing.T) {
+		got := FilterSubjects(subjects, []string{"gitCommit"})
+
+		require.Len(t, got, 1, "a subject left with no digest is dropped")
+		assert.Equal(t, "git", got[0].Name, "the name is kept")
+		assert.Equal(t, map[string]string{"gitCommit": commitSHA}, got[0].Digest)
+	})
+
+	t.Run("several names", func(t *testing.T) {
+		got := FilterSubjects(subjects, []string{"sha256", "gitCommit"})
+
+		require.Len(t, got, 2)
+		assert.Equal(t, map[string]string{"gitCommit": commitSHA, "sha256": imageSHA}, got[0].Digest)
+		assert.Equal(t, map[string]string{"sha256": imageSHA}, got[1].Digest)
+	})
+
+	t.Run("a name nothing carries leaves nothing, so Put refuses it", func(t *testing.T) {
+		got := FilterSubjects(subjects, []string{"gitTree"})
+
+		assert.Empty(t, got)
+		_, err := KeysFromSubjects(got)
+		require.ErrorIs(t, err, ErrNoSubjects)
+	})
+
+	t.Run("a name that is not a key is filtered like any other", func(t *testing.T) {
+		got := FilterSubjects(subjects, []string{"sha1"})
+
+		require.Len(t, got, 1)
+		assert.Equal(t, map[string]string{"sha1": commitSHA}, got[0].Digest, "validity is KeysFromSubjects' job, not the filter's")
+	})
+
+	t.Run("the input is never modified", func(t *testing.T) {
+		_ = FilterSubjects(subjects, []string{"gitCommit"})
+
+		assert.Len(t, subjects[0].Digest, 3)
+		assert.Len(t, subjects, 3)
+	})
+}

@@ -212,6 +212,31 @@ func digestFromName(name string) (string, bool) {
 	return digest, true
 }
 
+// FilterSubjects returns the subjects with only the given digest names. With no
+// names it returns them unchanged. A subject left with no digest is dropped, so
+// if nothing remains, Put reports that there is nothing to key by. The input is
+// not modified. A writer whose permissions cover only some digest names uses
+// this so the other digests on the same statement are never attempted.
+func FilterSubjects(subjects []intoto.Subject, algorithms []string) []intoto.Subject {
+	if len(algorithms) == 0 {
+		return subjects
+	}
+
+	filtered := make([]intoto.Subject, 0, len(subjects))
+	for _, subject := range subjects {
+		digest := make(map[string]string, len(algorithms))
+		for _, algorithm := range algorithms {
+			if value, ok := subject.Digest[algorithm]; ok {
+				digest[algorithm] = value
+			}
+		}
+		if len(digest) > 0 {
+			filtered = append(filtered, intoto.Subject{Name: subject.Name, Digest: digest})
+		}
+	}
+	return filtered
+}
+
 // CheckPut validates the inputs every Put implementation shares and returns
 // the keys to write under.
 func CheckPut(bundle []byte, subjects []intoto.Subject, limits Limits) ([]Key, error) {

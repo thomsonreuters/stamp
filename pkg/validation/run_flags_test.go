@@ -27,13 +27,14 @@ import (
 	plugincobra "github.com/thomsonreuters/stamp/plugins/cobra"
 )
 
-// runConstraints parses args against the real run flags, binds them to viper
-// the way the CLI does, and returns what ValidateCommandConstraints says.
-func runConstraints(t *testing.T, args ...string) error {
+// constraintsFor parses args against the given flag groups, binds them to viper
+// the way the CLI does, and returns what ValidateCommandConstraints says. extra
+// sets values the groups do not own, such as the global --insecure.
+func constraintsFor(t *testing.T, groups []plugincobra.FlagGroup, extra map[string]any, args ...string) error {
 	t.Helper()
 
-	cmd := &cobra.Command{Use: "run"}
-	require.NoError(t, plugincobra.ApplyFlagGroups(cmd, []plugincobra.FlagGroup{flags.RunFlags}))
+	cmd := &cobra.Command{Use: "test"}
+	require.NoError(t, plugincobra.ApplyFlagGroups(cmd, groups))
 	require.NoError(t, cmd.ParseFlags(args))
 
 	v := viper.New()
@@ -44,8 +45,17 @@ func runConstraints(t *testing.T, args ...string) error {
 		}
 		require.NoError(t, v.BindPFlag(paths[0], f))
 	})
+	for key, value := range extra {
+		v.Set(key, value)
+	}
 
 	return ValidateCommandConstraints(cmd, config.NewConfiguration(v))
+}
+
+// runConstraints checks args against the real run flags.
+func runConstraints(t *testing.T, args ...string) error {
+	t.Helper()
+	return constraintsFor(t, []plugincobra.FlagGroup{flags.RunFlags}, nil, args...)
 }
 
 func TestRunFlags_ConflictingCombinationsAreRejected(t *testing.T) {

@@ -408,6 +408,7 @@ run_flags:
     config_path: commands.run.attestor
     type: string
     default: ""
+    mutually_exclusive: [all, tags, include, exclude]
     used_by: [run]
 
   all:
@@ -422,6 +423,7 @@ run_flags:
     config_path: commands.run.tags
     type: string
     default: ""
+    mutually_exclusive: [attestor]
     used_by: [run]
 
   include:
@@ -429,6 +431,7 @@ run_flags:
     config_path: commands.run.include
     type: string
     default: ""
+    mutually_exclusive: [attestor]
     used_by: [run]
 
   exclude:
@@ -436,6 +439,7 @@ run_flags:
     config_path: commands.run.exclude
     type: string
     default: ""
+    mutually_exclusive: [attestor]
     used_by: [run]
 
   continue-on-error:
@@ -451,6 +455,7 @@ run_flags:
     type: string_array
     default: []
     requires: [attestor]
+    mutually_exclusive: [all, tags, include, exclude]
     used_by: [run]
 
   persist:
@@ -492,6 +497,111 @@ run_flags:
     default: ""
     requires: [persist]
     used_by: [run]
+
+# Store command flags, shared by `stamp store put` and `stamp store get`.
+# Kept in step with pkg/config/flags/store.go by TestFlagsMatchTheMappingFiles.
+store_location_flags:
+  dir:
+    flag: --dir
+    config_path: commands.store.dir
+    type: string
+    default: ""
+    mutually_exclusive: [bucket]
+    used_by: [store put, store get]
+
+  bucket:
+    flag: --bucket
+    config_path: commands.store.bucket
+    type: string
+    default: ""
+    mutually_exclusive: [dir]
+    used_by: [store put, store get]
+
+  region:
+    flag: --region
+    config_path: commands.store.region
+    type: string
+    default: ""
+    requires: [bucket]
+    used_by: [store put, store get]
+
+  prefix:
+    flag: --prefix
+    config_path: commands.store.prefix
+    type: string
+    default: ""
+    used_by: [store put, store get]
+
+  endpoint:
+    flag: --endpoint
+    config_path: commands.store.endpoint
+    type: string
+    default: ""
+    requires: [bucket]
+    used_by: [store put, store get]
+
+  path-style:
+    flag: --path-style
+    config_path: commands.store.path_style
+    type: boolean
+    default: false
+    requires: [bucket]
+    used_by: [store put, store get]
+
+  no-hard-links:
+    flag: --no-hard-links
+    config_path: commands.store.no_hard_links
+    type: boolean
+    default: false
+    requires: [dir]
+    used_by: [store put, store get]
+
+  timeout:
+    flag: --timeout
+    config_path: settings.timeout
+    type: duration
+    default: 30s
+    used_by: [store put, store get]
+
+  max-object-size:
+    flag: --max-object-size
+    config_path: commands.store.max_object_size
+    type: integer
+    default: 0
+    used_by: [store put, store get]
+
+  max-objects:
+    flag: --max-objects
+    config_path: commands.store.max_objects
+    type: integer
+    default: 0
+    used_by: [store put, store get]
+
+# Flags of `stamp store put`
+store_put_flags:
+  algorithm:
+    flag: --algorithm
+    config_path: commands.store.put.algorithm
+    type: string_slice
+    default: []
+    used_by: [store put]
+
+# Flags of `stamp store get`
+store_get_flags:
+  subject:
+    flag: --subject, -s
+    config_path: commands.store.get.subject
+    type: string_array
+    default: []
+    required: true
+    used_by: [store get]
+
+  output-dir:
+    flag: --output-dir, -o
+    config_path: commands.store.get.output_dir
+    type: string
+    default: ""
+    used_by: [store get]
 
 # Verify command flags
 verify_flags:
@@ -697,6 +807,20 @@ configuration_structure:
       - commands.run.destination
       - commands.run.destination_set
       - commands.run.template
+
+    store:
+      - commands.store.dir
+      - commands.store.bucket
+      - commands.store.region
+      - commands.store.prefix
+      - commands.store.endpoint
+      - commands.store.path_style
+      - commands.store.no_hard_links
+      - commands.store.max_object_size
+      - commands.store.max_objects
+      - commands.store.put.algorithm
+      - commands.store.get.subject
+      - commands.store.get.output_dir
 
     verify:
       - commands.verify.public_key
