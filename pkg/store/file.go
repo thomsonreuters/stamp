@@ -169,7 +169,7 @@ func (s *FileStore) get(ctx context.Context, algorithm, value string) (getResult
 // does not exist is an empty prefix.
 func (s *FileStore) list(root *os.Root, dir string) ([]ObjectInfo, error) {
 	start := time.Now()
-	listing, err := listDir(root, dir)
+	listing, err := listDir(root, dir, s.limits.WithDefaults().MaxObjects)
 	s.observer.ObserveList(ListEvent{Duration: time.Since(start), Pages: 1, Objects: len(listing), Err: err})
 	return listing, err
 }
@@ -178,7 +178,12 @@ func (s *FileStore) list(root *os.Root, dir string) ([]ObjectInfo, error) {
 // directory that does not exist, is empty. A symbolic link on the way is an
 // error, not an empty answer: failing closed keeps a redirect from hiding or
 // supplying evidence.
-func listDir(root *os.Root, dir string) ([]ObjectInfo, error) {
+//
+// The directory is read in bounded batches and never holds more than limit
+// entries in memory: as soon as one more than limit has been seen the listing
+// fails with ErrTooManyObjects, before any entry is sorted or stat'ed. A prefix
+// full of junk therefore costs a bounded amount of work.
+func listDir(root *os.Root, dir string, limit int) ([]ObjectInfo, error) {
 	if root == nil {
 		return nil, nil
 	}
@@ -195,9 +200,9 @@ func listDir(root *os.Root, dir string) ([]ObjectInfo, error) {
 	}
 	defer func() { _ = handle.Close() }()
 
-	names, err := handle.Readdirnames(-1)
+	names, err := readNames(handle, limit)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", dir, err)
 	}
 	slices.Sort(names)
 
@@ -212,6 +217,28 @@ func listDir(root *os.Root, dir string) ([]ObjectInfo, error) {
 		listing = append(listing, ObjectInfo{Name: name, Size: info.Size()})
 	}
 	return listing, nil
+}
+
+// listBatch is how many directory entries are read at a time.
+const listBatch = 256
+
+// readNames returns the names in an open directory, or ErrTooManyObjects once
+// more than limit have been seen.
+func readNames(handle *os.File, limit int) ([]string, error) {
+	var names []string
+	for {
+		batch, err := handle.Readdirnames(min(listBatch, limit+1-len(names)))
+		names = append(names, batch...)
+		if len(names) > limit {
+			return nil, fmt.Errorf("%w: more than %d objects, limit is %d", ErrTooManyObjects, limit, limit)
+		}
+		if errors.Is(err, io.EOF) {
+			return names, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }
 
 // readObject reads one regular file, given its path inside root. Anything else,

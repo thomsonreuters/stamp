@@ -15,6 +15,7 @@
 package store_test
 
 import (
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -379,4 +380,33 @@ func TestFileStore_RootConfinementHoldsEvenIfTheLinkCheckIsBypassed(t *testing.T
 	assert.Equal(t, before, entriesUnder(t, outside), "nothing was created outside the root")
 	require.Error(t, getErr, "the read must not go through the link")
 	assert.Nil(t, got)
+}
+
+// A directory holding more entries than the object limit is refused as soon as
+// the limit is passed, whatever the batch size the listing reads in, and a
+// directory holding exactly the limit is still read.
+func TestFileStore_ListingStopsAtTheObjectLimit(t *testing.T) {
+	for _, limit := range []int{1, 2, 255, 256, 257, 600} {
+		for _, extra := range []int{0, 1} {
+			t.Run(fmt.Sprintf("limit=%d/extra=%d", limit, extra), func(t *testing.T) {
+				root := t.TempDir()
+				s, err := store.NewFileStore(store.FileConfig{Root: root, Limits: store.Limits{MaxObjects: limit}})
+				require.NoError(t, err)
+				dir := filepath.Join(root, "sha256", testValue)
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				for i := range limit + extra {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("junk-%04d", i)), nil, 0o644))
+				}
+
+				got, err := s.Get(t.Context(), "sha256", testValue)
+				if extra == 0 {
+					require.NoError(t, err, "exactly the limit is allowed")
+					assert.Empty(t, got, "junk names are not bundles")
+					return
+				}
+				require.ErrorIs(t, err, store.ErrTooManyObjects)
+				assert.Empty(t, got)
+			})
+		}
+	}
 }
