@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -798,4 +799,181 @@ func TestRetryable_ClassifiesWhatTheRealSDKReturns(t *testing.T) {
 		require.Error(t, err)
 		assert.True(t, destination.IsRetryable(err), "nothing answered, so trying again may help")
 	})
+}
+
+// taggedStore is a store that remembers which configuration it was opened for,
+// and records which digest names each write handed it.
+type taggedStore struct {
+	bucket string
+	rec    *writeRecorder
+}
+
+type writeRecord struct {
+	bucket     string
+	algorithms []string
+}
+
+type writeRecorder struct {
+	mu     sync.Mutex
+	writes []writeRecord
+}
+
+func (r *writeRecorder) add(w writeRecord) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.writes = append(r.writes, w)
+}
+
+func (s *taggedStore) Get(context.Context, string, string) ([][]byte, error) { return nil, nil }
+func (s *taggedStore) HealthCheck(context.Context) error                     { return nil }
+
+func (s *taggedStore) Put(_ context.Context, bundle []byte, subjects []intoto.Subject, _ ...store.PutOption) (*store.PutResult, error) {
+	seen := map[string]bool{}
+	for _, subject := range subjects {
+		for algorithm := range subject.Digest {
+			seen[algorithm] = true
+		}
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	s.rec.add(writeRecord{bucket: s.bucket, algorithms: names})
+
+	keys, err := store.KeysFromSubjects(subjects)
+	if err != nil {
+		return nil, err
+	}
+	result := &store.PutResult{Timestamp: time.Now()}
+	for _, key := range keys {
+		result.Objects = append(result.Objects, store.PutObject{Key: key, Location: "s3://" + s.bucket + "/" + key.ObjectNameFor(bundle)})
+	}
+	return result, nil
+}
+
+// reconfigurable returns a destination whose store remembers its bucket.
+func reconfigurable(rec *writeRecorder) *Destination {
+	d := New()
+	d.open = func(_ context.Context, cfg store.S3Config) (store.Store, error) {
+		return &taggedStore{bucket: cfg.Bucket, rec: rec}, nil
+	}
+	return d
+}
+
+var (
+	configA = map[string]any{"bucket": "bucket-a", "algorithms": []any{"gitCommit"}}
+	configB = map[string]any{"bucket": "bucket-b", "algorithms": []any{"sha256"}}
+)
+
+// A write must use one configuration from start to finish. The bucket and the
+// digest names it may write under belong together: the role that can write to
+// one bucket's prefix may not be allowed to write under the other's. If
+// Configure runs while a write is between choosing its store and choosing its
+// filter, the write can pair the old bucket with the new filter, a combination
+// neither configuration asks for.
+func TestWrite_UsesOneConfigurationThroughout(t *testing.T) {
+	rec := &writeRecorder{}
+	d := reconfigurable(rec)
+	require.NoError(t, d.Configure(configA))
+	att := attestation(`{"n":1}`, map[string]string{"gitCommit": commitSHA, "sha256": imageSHA})
+
+	stop := make(chan struct{})
+	var reconfiguring, writing sync.WaitGroup
+	reconfiguring.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			cfg := configA
+			if i%2 == 1 {
+				cfg = configB
+			}
+			assert.NoError(t, d.Configure(cfg))
+		}
+	})
+	const writers, writesEach = 8, 400
+	for range writers {
+		writing.Go(func() {
+			for range writesEach {
+				_, err := d.Write(t.Context(), att)
+				assert.NoError(t, err)
+			}
+		})
+	}
+	writing.Wait()
+	close(stop)
+	reconfiguring.Wait()
+
+	wantAlgorithms := map[string][]string{"bucket-a": {"gitCommit"}, "bucket-b": {"sha256"}}
+	seen := map[string]int{}
+	mixed := 0
+	for _, w := range rec.writes {
+		seen[w.bucket]++
+		if !slices.Equal(w.algorithms, wantAlgorithms[w.bucket]) {
+			mixed++
+		}
+	}
+	assert.Zero(t, mixed, "a write paired a bucket with another configuration's digest filter")
+	assert.Positive(t, seen["bucket-a"], "the test must exercise both configurations")
+	assert.Positive(t, seen["bucket-b"], "the test must exercise both configurations")
+}
+
+// blockingStore holds a write inside Put until the test lets it go.
+type blockingStore struct {
+	*taggedStore
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Subject, opts ...store.PutOption) (*store.PutResult, error) {
+	close(s.entered)
+	<-s.release
+	return s.taggedStore.Put(ctx, bundle, subjects, opts...)
+}
+
+// Configure while a write is in flight must not change that write: it goes on
+// with the store and filter it started with. The next write uses the new ones.
+func TestWrite_AConfigureDuringAWriteDoesNotChangeThatWrite(t *testing.T) {
+	rec := &writeRecorder{}
+	blocking := &blockingStore{
+		taggedStore: &taggedStore{bucket: "bucket-a", rec: rec},
+		entered:     make(chan struct{}),
+		release:     make(chan struct{}),
+	}
+	d := New()
+	d.open = func(_ context.Context, cfg store.S3Config) (store.Store, error) {
+		if cfg.Bucket == "bucket-a" {
+			return blocking, nil
+		}
+		return &taggedStore{bucket: cfg.Bucket, rec: rec}, nil
+	}
+	require.NoError(t, d.Configure(configA))
+	att := attestation(`{"n":1}`, map[string]string{"gitCommit": commitSHA, "sha256": imageSHA})
+
+	done := make(chan *destination.WriteResult, 1)
+	go func() {
+		result, err := d.Write(t.Context(), att)
+		assert.NoError(t, err)
+		done <- result
+	}()
+	<-blocking.entered
+
+	require.NoError(t, d.Configure(configB), "Configure must not wait for a write that is in flight")
+	close(blocking.release)
+	first := <-done
+
+	require.NotNil(t, first)
+	assert.Contains(t, first.Location, "bucket-a", "the write that started under A finishes under A")
+	assert.Equal(t, "1", first.Metadata["objects"], "with A's filter: gitCommit only")
+
+	second, err := d.Write(t.Context(), att)
+	require.NoError(t, err)
+	assert.Contains(t, second.Location, "bucket-b", "the next write uses the new configuration")
+	assert.Equal(t, []writeRecord{
+		{bucket: "bucket-a", algorithms: []string{"gitCommit"}},
+		{bucket: "bucket-b", algorithms: []string{"sha256"}},
+	}, rec.writes)
 }

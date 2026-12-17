@@ -37,6 +37,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,7 +45,6 @@ import (
 
 	"github.com/aws/smithy-go"
 	"github.com/thomsonreuters/stamp/pkg/destination"
-	"github.com/thomsonreuters/stamp/pkg/intoto"
 	"github.com/thomsonreuters/stamp/pkg/store"
 )
 
@@ -228,23 +228,25 @@ func (d *Destination) GetConfigSchema() []destination.ConfigField {
 	}
 }
 
-// getStore returns the store, opening it on first use.
-func (d *Destination) getStore(ctx context.Context) (store.Store, error) {
+// current returns the store, opening it on first use, together with the digest
+// names it may write under. Both come from the same configuration, read under
+// one lock: a write that took them separately could pair one configuration's
+// bucket with another's filter. Callers use the pair for the whole operation.
+func (d *Destination) current(ctx context.Context) (store.Store, []string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if d.store != nil {
-		return d.store, nil
+	if d.store == nil {
+		if d.config.Bucket == "" {
+			return nil, nil, errors.New("s3 destination is not configured: bucket is required")
+		}
+		s, err := d.open(ctx, d.config.storeConfig(d.observer))
+		if err != nil {
+			return nil, nil, err
+		}
+		d.store = s
 	}
-	if d.config.Bucket == "" {
-		return nil, errors.New("s3 destination is not configured: bucket is required")
-	}
-	s, err := d.open(ctx, d.config.storeConfig(d.observer))
-	if err != nil {
-		return nil, err
-	}
-	d.store = s
-	return s, nil
+	return d.store, slices.Clone(d.config.Algorithms), nil
 }
 
 // Write stores one attestation under each of its subject digests.
@@ -260,13 +262,13 @@ func (d *Destination) Write(ctx context.Context, attestation *destination.Attest
 		return nil, destination.NewDestinationError(destinationType, "context_cancelled", err, false)
 	}
 
-	st, err := d.getStore(ctx)
+	st, algorithms, err := d.current(ctx)
 	if err != nil {
 		return nil, destination.NewDestinationError(destinationType, "open_store", err, false)
 	}
 
 	start := time.Now()
-	put, err := st.Put(ctx, attestation.Bundle, d.subjectsFor(attestation.Subjects), putOptions(attestation)...)
+	put, err := st.Put(ctx, attestation.Bundle, store.FilterSubjects(attestation.Subjects, algorithms), putOptions(attestation)...)
 	if err != nil {
 		return nil, destination.NewDestinationError(destinationType, "put",
 			fmt.Errorf("failed to store attestation %s: %w", attestation.ID, err), retryable(ctx, err))
@@ -281,14 +283,6 @@ func putOptions(attestation *destination.Attestation) []store.PutOption {
 		return nil
 	}
 	return []store.PutOption{store.WithMetadata(map[string]string{store.MetadataPredicateType: attestation.PredicateType})}
-}
-
-// subjectsFor returns the subjects with only the configured digest names.
-func (d *Destination) subjectsFor(subjects []intoto.Subject) []intoto.Subject {
-	d.mu.Lock()
-	algorithms := d.config.Algorithms
-	d.mu.Unlock()
-	return store.FilterSubjects(subjects, algorithms)
 }
 
 // resultFrom summarizes a store write. The location and ID are those of the
@@ -340,7 +334,7 @@ func (d *Destination) WriteBatch(
 
 // HealthCheck verifies the bucket is reachable.
 func (d *Destination) HealthCheck(ctx context.Context) error {
-	st, err := d.getStore(ctx)
+	st, _, err := d.current(ctx)
 	if err != nil {
 		return destination.NewDestinationError(destinationType, "health_check", err, false)
 	}
