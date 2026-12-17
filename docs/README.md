@@ -26,6 +26,7 @@ Task-focused instructions for users who already know what they want to do.
 - [Generate signing keys](how-to/cli/generate-keys.md)
 - [Redact sensitive data from attestations](how-to/cli/redact-sensitive-data.md)
 - [Use path templates for persisted output](how-to/cli/use-path-templates.md)
+- [Store attestations in S3](how-to/cli/store-attestations-in-s3.md)
 
 ### Go library
 

@@ -339,7 +339,8 @@ signatures, and `get` only checks that a bundle's bytes match the digest in
 its name.
 
 S3 uses the default AWS credential chain (environment, shared config, web
-identity, instance roles). There are no credential flags.
+identity, instance roles). There are no credential flags. For a step-by-step
+guide, see [Store attestations in S3](../how-to/cli/store-attestations-in-s3.md).
 
 ### Store flags
 

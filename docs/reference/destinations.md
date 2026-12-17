@@ -428,7 +428,9 @@ destinations:
       path: ./attestations/${attestor}/${id}.sigstore.json
 ```
 
-To read attestations back, see [`stamp store`](cli.md#store).
+To read attestations back, see [`stamp store`](cli.md#store). For a
+step-by-step guide, see [Store attestations in
+S3](../how-to/cli/store-attestations-in-s3.md).
 
 ## Path template variables
 
