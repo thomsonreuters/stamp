@@ -36,6 +36,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -369,13 +370,41 @@ func retryable(ctx context.Context, err error) bool {
 		return ctx.Err() == nil
 	}
 
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorFault() == smithy.FaultClient {
+	if !clientFault(err) {
+		return true
+	}
+	// A request the service rejected. These few say "try again later".
+	if apiErr, ok := errors.AsType[smithy.APIError](err); ok {
 		switch apiErr.ErrorCode() {
 		case "ConditionalRequestConflict", "RequestTimeout", "SlowDown", "Throttling", "ThrottlingException":
 			return true
 		}
-		return false
 	}
-	return true
+	switch httpStatus(err) {
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests:
+		return true
+	}
+	return false
+}
+
+// clientFault reports whether the service rejected the request itself, as
+// opposed to failing to handle it or never being reached. The SDK does not set
+// an error fault on the S3 errors it decodes, so the HTTP status is what says:
+// 4xx is the caller's doing.
+func clientFault(err error) bool {
+	if apiErr, ok := errors.AsType[smithy.APIError](err); ok && apiErr.ErrorFault() == smithy.FaultClient {
+		return true
+	}
+	status := httpStatus(err)
+	return status >= http.StatusBadRequest && status < http.StatusInternalServerError
+}
+
+// httpStatus returns the HTTP status of the response behind err, or 0 when
+// there was none, as for a refused connection.
+func httpStatus(err error) int {
+	var withStatus interface{ HTTPStatusCode() int }
+	if errors.As(err, &withStatus) {
+		return withStatus.HTTPStatusCode()
+	}
+	return 0
 }

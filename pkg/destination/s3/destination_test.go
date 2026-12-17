@@ -18,6 +18,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -737,4 +739,63 @@ func TestWrite_PassesThePredicateTypeAsAHint(t *testing.T) {
 	require.Len(t, stub.metadata, 2)
 	assert.Equal(t, map[string]string{"predicate-type": "https://github.com/thomsonreuters/stamp/git/v1"}, stub.metadata[0])
 	assert.Empty(t, stub.metadata[1], "no predicate type, no hint")
+}
+
+// The unit tests above build errors by hand, with the fault already set. The
+// real SDK does not set it on the S3 errors it decodes, so a classifier that
+// relied on it retried every real error. This drives the real SDK against a
+// local server to see how each response is classified.
+func TestRetryable_ClassifiesWhatTheRealSDKReturns(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_MAX_ATTEMPTS", "1") // the SDK's own retries are not under test
+
+	tests := []struct {
+		status int
+		code   string
+		want   bool
+	}{
+		{http.StatusForbidden, "AccessDenied", false},
+		{http.StatusNotFound, "NoSuchBucket", false},
+		{http.StatusBadRequest, "BadDigest", false},
+		{http.StatusUnauthorized, "InvalidAccessKeyId", false},
+		{http.StatusRequestEntityTooLarge, "EntityTooLarge", false},
+		{http.StatusInternalServerError, "InternalError", true},
+		{http.StatusServiceUnavailable, "SlowDown", true},
+		{http.StatusBadGateway, "BadGateway", true},
+		{http.StatusTooManyRequests, "ThrottlingException", true},
+		{http.StatusRequestTimeout, "RequestTimeout", true},
+		{http.StatusConflict, "ConditionalRequestConflict", true},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%d %s", tt.status, tt.code), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = fmt.Fprintf(w, `<?xml version="1.0"?><Error><Code>%s</Code><Message>m</Message></Error>`, tt.code)
+			}))
+			defer server.Close()
+			d := New()
+			require.NoError(t, d.Configure(map[string]any{"bucket": "b", "endpoint": server.URL, "path_style": true, "timeout": "5s"}))
+
+			_, err := d.Write(t.Context(), attestation(`{"n":1}`, map[string]string{"sha256": imageSHA}))
+
+			require.Error(t, err)
+			assert.Equal(t, tt.want, destination.IsRetryable(err))
+		})
+	}
+
+	t.Run("a refused connection is retried", func(t *testing.T) {
+		server := httptest.NewServer(http.NotFoundHandler())
+		url := server.URL
+		server.Close()
+		d := New()
+		require.NoError(t, d.Configure(map[string]any{"bucket": "b", "endpoint": url, "path_style": true, "timeout": "5s"}))
+
+		_, err := d.Write(t.Context(), attestation(`{"n":1}`, map[string]string{"sha256": imageSHA}))
+
+		require.Error(t, err)
+		assert.True(t, destination.IsRetryable(err), "nothing answered, so trying again may help")
+	})
 }
