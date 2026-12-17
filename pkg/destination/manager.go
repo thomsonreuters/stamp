@@ -322,6 +322,7 @@ func (m *Manager) writeParallel(
 					"retryable", IsRetryable(err))
 			} else {
 				result.Successful[name] = writeResult
+				m.warnIfHintsDropped(ctx, name, dest, attestation, writeResult)
 				m.logger.DebugContext(ctx, "destination write succeeded",
 					"destination_name", name,
 					"destination_type", dest.Type(),
@@ -389,6 +390,7 @@ func (m *Manager) writeSequential(
 			}
 		} else {
 			result.Successful[name] = writeResult
+			m.warnIfHintsDropped(ctx, name, dest, attestation, writeResult)
 			m.logger.DebugContext(ctx, "destination write succeeded",
 				"destination_name", name,
 				"destination_type", dest.Type(),
@@ -438,6 +440,19 @@ func (m *Manager) evaluateResults(result *ManagerWriteResult, policy FailurePoli
 		// Default to warn behavior
 		return result, nil
 	}
+}
+
+// warnIfHintsDropped says so when a destination stored the attestation but not
+// everything that came with it. The write succeeded, so this is only a warning.
+func (m *Manager) warnIfHintsDropped(ctx context.Context, name string, dest Destination, attestation *Attestation, result *WriteResult) {
+	if result == nil || result.Metadata[MetadataHintsDropped] == "" {
+		return
+	}
+	m.logger.WarnContext(ctx, "destination stored the attestation without some of its hints",
+		"destination_name", name,
+		"destination_type", dest.Type(),
+		"attestation_id", attestation.ID,
+		"hints_dropped", result.Metadata[MetadataHintsDropped])
 }
 
 // writeWithRetry attempts to write with exponential backoff retry.

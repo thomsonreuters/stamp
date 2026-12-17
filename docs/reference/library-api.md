@@ -574,6 +574,12 @@ snap := counters.Snapshot()
 fmt.Println(snap.ObjectsDropped, snap.ExistedRate(), snap.List.Mean())
 ```
 
+`snap.HintsDropped` counts metadata hints a store could not keep with an
+object. `PutResult.DroppedHints` lists them for one write, each with its key and
+a reason (`invalid_key`, `empty`, `not_ascii` or `too_large`). A hint never
+fails a write, so these are where the loss shows. `WriteEvent.HintsDropped`
+reports the count once per `Put`, on its first key.
+
 `ExistedRate()` is the share of successful writes that found the object
 already stored, which is S3's 412 rate.
 

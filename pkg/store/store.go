@@ -125,7 +125,32 @@ type PutResult struct {
 
 	// Timestamp is when the write completed.
 	Timestamp time.Time
+
+	// DroppedHints lists the hints given with WithMetadata that the store could
+	// not keep with the object, and why. A hint never fails a write, so this is
+	// the only place the loss shows. Empty when every hint was kept.
+	DroppedHints []DroppedHint
 }
+
+// DroppedHint is a metadata hint a store did not keep.
+type DroppedHint struct {
+	// Key is the hint's key, as given.
+	Key string
+
+	// Reason is one of the HintDropped constants.
+	Reason string
+}
+
+// Why a hint was dropped.
+const (
+	HintDroppedInvalidKey = "invalid_key" // not a lowercase token of at most 64 characters
+	HintDroppedEmpty      = "empty"       // nothing but whitespace
+	HintDroppedNotASCII   = "not_ascii"   // not printable ASCII, so not safe as an HTTP header
+	HintDroppedTooLarge   = "too_large"   // would take the metadata past what S3 allows
+)
+
+// String reads "key (reason)".
+func (h DroppedHint) String() string { return h.Key + " (" + h.Reason + ")" }
 
 // PutObject describes the object written under one subject key.
 type PutObject struct {

@@ -269,7 +269,11 @@ variables and no key template.
 - **A `predicate-type` metadata hint** (`x-amz-meta-predicate-type`) holding
   the predicate type URI, for people browsing the bucket. It is only a hint:
   nothing may rely on it, because the signed statement is what counts. A hint
-  that cannot be sent as a header is dropped, and never fails the write.
+  that cannot be sent as a header (not printable ASCII, empty, or past S3's
+  2 KB limit for user metadata) is dropped, and never fails the write. The loss
+  is not silent: the write result carries a `hints_dropped` entry such as
+  `predicate-type (too_large)`, the manager logs a warning naming the
+  destination, and the store's `HintsDropped` counter goes up.
 
 Writes to several subject prefixes are not atomic. Every write is
 idempotent, so running the job again repairs a partial one. Under the default

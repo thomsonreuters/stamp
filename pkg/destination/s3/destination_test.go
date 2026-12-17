@@ -1048,3 +1048,46 @@ func TestWrite_AConfigureDuringAWriteKeepsThatWritesTimeout(t *testing.T) {
 	}
 	assert.Equal(t, time.Hour, d.WriteTimeout(), "the next write is announced and held to the new limit")
 }
+
+// hintStore stores the write and reports hints it could not keep.
+type hintStore struct {
+	*taggedStore
+	dropped []store.DroppedHint
+}
+
+func (s *hintStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Subject, opts ...store.PutOption) (*store.PutResult, error) {
+	result, err := s.taggedStore.Put(ctx, bundle, subjects, opts...)
+	if result != nil {
+		result.DroppedHints = s.dropped
+	}
+	return result, err
+}
+
+// The write result says what was stored without, so a caller does not have to
+// guess why a hint is missing.
+func TestWrite_ReportsHintsTheStoreDropped(t *testing.T) {
+	att := attestation(`{"n":1}`, map[string]string{"gitCommit": commitSHA})
+
+	tests := []struct {
+		name    string
+		dropped []store.DroppedHint
+		want    string
+	}{
+		{"none dropped: no entry", nil, ""},
+		{"one", []store.DroppedHint{{Key: "predicate-type", Reason: store.HintDroppedTooLarge}}, "predicate-type (too_large)"},
+		{"several", []store.DroppedHint{{Key: "a", Reason: "empty"}, {Key: "b", Reason: "not_ascii"}}, "a (empty), b (not_ascii)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := New(WithStore(&hintStore{taggedStore: &taggedStore{bucket: "b", rec: &writeRecorder{}}, dropped: tt.dropped}))
+			require.NoError(t, d.Configure(map[string]any{"bucket": "b"}))
+
+			result, err := d.Write(t.Context(), att)
+
+			require.NoError(t, err, "a dropped hint does not fail the write")
+			got, present := result.Metadata[destination.MetadataHintsDropped]
+			assert.Equal(t, tt.want != "", present)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

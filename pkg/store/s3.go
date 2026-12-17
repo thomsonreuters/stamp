@@ -246,16 +246,16 @@ func (s *S3Store) Put(ctx context.Context, bundle []byte, subjects []intoto.Subj
 	sum := sha256.Sum256(bundle)
 	digest := BundleDigest(bundle)
 	checksum := base64.StdEncoding.EncodeToString(sum[:])
-	metadata := objectMetadata(PutMetadata(opts...))
+	metadata, dropped := objectMetadata(PutMetadata(opts...))
 
-	result := &PutResult{Objects: make([]PutObject, 0, len(keys))}
-	for _, key := range keys {
+	result := &PutResult{Objects: make([]PutObject, 0, len(keys)), DroppedHints: dropped}
+	for i, key := range keys {
 		s3Key := s.objectKey(key.ObjectName(digest))
 		writeStart := time.Now()
 		written, putErr := s.putIfAbsent(ctx, s3Key, bundle, checksum, metadata)
 		s.observer.ObserveWrite(WriteEvent{
 			Key: key, Duration: time.Since(writeStart), Outcome: writeOutcome(written.existed, putErr),
-			Attempts: written.attempts, Err: putErr,
+			Attempts: written.attempts, Err: putErr, HintsDropped: droppedOnce(i, dropped),
 		})
 		if putErr != nil {
 			return nil, fmt.Errorf("write %s: %w", key, putErr)
@@ -344,14 +344,24 @@ const maxObjectMetadataBytes = 2048
 
 var metadataKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
+// droppedOnce is how many dropped hints the event of the i-th key reports:
+// all of them on the first, so a multi-key Put counts each hint once.
+func droppedOnce(i int, dropped []DroppedHint) int {
+	if i == 0 {
+		return len(dropped)
+	}
+	return 0
+}
+
 // objectMetadata keeps the hints S3 can store as user-defined metadata. They
 // travel as HTTP headers, so a key must be a plain lowercase token and a value
 // printable ASCII with no line breaks, which also closes off header injection.
 // An entry that does not fit is dropped, not an error: a hint must never make
-// a write fail. The result is deterministic: entries are taken in key order.
-func objectMetadata(in map[string]string) map[string]string {
+// a write fail. What was dropped is returned, so the caller can report it. The
+// result is deterministic: entries are taken in key order.
+func objectMetadata(in map[string]string) (map[string]string, []DroppedHint) {
 	if len(in) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	keys := make([]string, 0, len(in))
@@ -360,23 +370,29 @@ func objectMetadata(in map[string]string) map[string]string {
 	}
 	slices.Sort(keys)
 
-	out := make(map[string]string, len(in))
+	kept := make(map[string]string, len(in))
+	var dropped []DroppedHint
 	size := 0
 	for _, key := range keys {
 		value := strings.TrimSpace(in[key])
-		if !metadataKeyPattern.MatchString(key) || value == "" || !isPrintableASCII(value) {
-			continue
+		switch {
+		case !metadataKeyPattern.MatchString(key):
+			dropped = append(dropped, DroppedHint{Key: key, Reason: HintDroppedInvalidKey})
+		case value == "":
+			dropped = append(dropped, DroppedHint{Key: key, Reason: HintDroppedEmpty})
+		case !isPrintableASCII(value):
+			dropped = append(dropped, DroppedHint{Key: key, Reason: HintDroppedNotASCII})
+		case size+len(key)+len(value) > maxObjectMetadataBytes:
+			dropped = append(dropped, DroppedHint{Key: key, Reason: HintDroppedTooLarge})
+		default:
+			size += len(key) + len(value)
+			kept[key] = value
 		}
-		if size+len(key)+len(value) > maxObjectMetadataBytes {
-			continue
-		}
-		size += len(key) + len(value)
-		out[key] = value
 	}
-	if len(out) == 0 {
-		return nil
+	if len(kept) == 0 {
+		kept = nil
 	}
-	return out
+	return kept, dropped
 }
 
 func isPrintableASCII(s string) bool {

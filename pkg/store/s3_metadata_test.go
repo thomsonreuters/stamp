@@ -15,6 +15,7 @@
 package store_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -175,4 +176,58 @@ func TestPutMetadata(t *testing.T) {
 	got := store.PutMetadata(store.WithMetadata(in))
 	got["a"] = "changed"
 	assert.Equal(t, "1", in["a"], "the caller's map is copied, not shared")
+}
+
+// A dropped hint never fails the write, but it must not vanish without a trace:
+// the result names it and says why, and the observer counts it.
+func TestS3Store_DroppedHintsAreReported(t *testing.T) {
+	tests := []struct {
+		name string
+		in   map[string]string
+		want []store.DroppedHint
+	}{
+		{"every hint kept", map[string]string{"predicate-type": predicateType}, nil},
+		{"no hints", nil, nil},
+		{"a predicate type too long for the limit", map[string]string{"predicate-type": "https://x/" + strings.Repeat("a", 2100)},
+			[]store.DroppedHint{{Key: "predicate-type", Reason: store.HintDroppedTooLarge}}},
+		{"a value that is not ASCII", map[string]string{"predicate-type": "café"},
+			[]store.DroppedHint{{Key: "predicate-type", Reason: store.HintDroppedNotASCII}}},
+		{"a value with a line break", map[string]string{"predicate-type": "a\r\nb"},
+			[]store.DroppedHint{{Key: "predicate-type", Reason: store.HintDroppedNotASCII}}},
+		{"a value of only whitespace", map[string]string{"predicate-type": "   "},
+			[]store.DroppedHint{{Key: "predicate-type", Reason: store.HintDroppedEmpty}}},
+		{"a key that is not a header token", map[string]string{"Predicate Type": "x"},
+			[]store.DroppedHint{{Key: "Predicate Type", Reason: store.HintDroppedInvalidKey}}},
+		{"the good one is kept, the bad one reported", map[string]string{"predicate-type": predicateType, "note": "é"},
+			[]store.DroppedHint{{Key: "note", Reason: store.HintDroppedNotASCII}}},
+		{"several, in key order", map[string]string{"b": "é", "a": "  "},
+			[]store.DroppedHint{{Key: "a", Reason: store.HintDroppedEmpty}, {Key: "b", Reason: store.HintDroppedNotASCII}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			counters := &store.Counters{}
+			s := newS3Store(t, newFakeS3(), store.S3Config{Observer: counters})
+
+			// Two keys: the hints are reported once, not once per key.
+			result, err := s.Put(t.Context(), []byte(`{"n":1}`), multiSubjects(), store.WithMetadata(tt.in))
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, result.DroppedHints)
+			assert.EqualValues(t, len(tt.want), counters.Snapshot().HintsDropped)
+		})
+	}
+}
+
+// Hints dropped for size are reported even when the write then fails.
+func TestS3Store_DroppedHintsAreCountedOnAFailedWrite(t *testing.T) {
+	fake := newFakeS3()
+	fake.putErr = func(string, int) error { return errors.New("denied") }
+	counters := &store.Counters{}
+	s := newS3Store(t, fake, store.S3Config{Observer: counters})
+
+	_, err := s.Put(t.Context(), []byte(`{"n":1}`), imageSubject(),
+		store.WithMetadata(map[string]string{"predicate-type": "é"}))
+
+	require.Error(t, err)
+	assert.EqualValues(t, 1, counters.Snapshot().HintsDropped)
 }

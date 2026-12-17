@@ -296,7 +296,20 @@ func (d *Destination) Write(ctx context.Context, attestation *destination.Attest
 			fmt.Errorf("failed to store attestation %s: %w", attestation.ID, err), retryable(ctx, err))
 	}
 
-	return resultFrom(put, int64(len(attestation.Bundle)), time.Since(start)), nil
+	result := resultFrom(put, int64(len(attestation.Bundle)), time.Since(start))
+	if len(put.DroppedHints) > 0 {
+		result.Metadata[destination.MetadataHintsDropped] = joinHints(put.DroppedHints)
+	}
+	return result, nil
+}
+
+// joinHints reads "predicate-type (too_large), note (not_ascii)".
+func joinHints(hints []store.DroppedHint) string {
+	parts := make([]string, len(hints))
+	for i, hint := range hints {
+		parts[i] = hint.String()
+	}
+	return strings.Join(parts, ", ")
 }
 
 // putOptions carries the attestation's predicate type to the store as a hint.

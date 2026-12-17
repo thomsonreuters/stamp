@@ -137,6 +137,12 @@ func SupportsCollections(d Destination) bool {
 	return true
 }
 
+// MetadataHintsDropped is the WriteResult.Metadata key a destination sets when
+// it could not keep some of the hints an attestation carried (for example a
+// predicate type too long for S3's object metadata). The value lists them. The
+// attestation itself was stored; the manager logs a warning.
+const MetadataHintsDropped = "hints_dropped"
+
 // WriteTimeouter is implemented by destinations that bound one Write call with
 // a limit of their own. The manager takes the limit into account when it sizes
 // the time it allows for a write: without it, a destination configured to wait

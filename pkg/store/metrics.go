@@ -110,6 +110,11 @@ type WriteEvent struct {
 	// reported a conflicting concurrent conditional write.
 	Attempts int
 
+	// HintsDropped is how many metadata hints the store could not keep with the
+	// object. A Put reports it once, on the event of its first key, not on every
+	// key, so summing events counts each dropped hint once.
+	HintsDropped int
+
 	Err error
 }
 
@@ -241,6 +246,10 @@ type Snapshot struct {
 
 	// WriteRetries counts attempts beyond the first, across all writes.
 	WriteRetries int64
+
+	// HintsDropped counts metadata hints that could not be stored with an
+	// object, such as a predicate type too long for S3's metadata limit.
+	HintsDropped int64
 }
 
 // ExistedRate is the share of successful writes that found the object already
@@ -316,4 +325,5 @@ func (c *Counters) ObserveWrite(e WriteEvent) {
 	if e.Attempts > 1 {
 		c.snap.WriteRetries += int64(e.Attempts - 1)
 	}
+	c.snap.HintsDropped += int64(e.HintsDropped)
 }
