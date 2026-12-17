@@ -977,3 +977,16 @@ func TestWrite_AConfigureDuringAWriteDoesNotChangeThatWrite(t *testing.T) {
 		{bucket: "bucket-b", algorithms: []string{"sha256"}},
 	}, rec.writes)
 }
+
+// The manager sizes its write budget from this, so a configured timeout longer
+// than its default per-attempt limit is not cut short.
+func TestDestination_WriteTimeoutIsTheConfiguredTimeout(t *testing.T) {
+	d := New()
+	require.NoError(t, d.Configure(map[string]any{"bucket": "b"}))
+	assert.Equal(t, store.DefaultS3Timeout, d.WriteTimeout())
+
+	require.NoError(t, d.Configure(map[string]any{"bucket": "b", "timeout": "3m"}))
+	assert.Equal(t, 3*time.Minute, d.WriteTimeout())
+
+	var _ destination.WriteTimeouter = d
+}

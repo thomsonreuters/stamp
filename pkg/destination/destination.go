@@ -137,6 +137,17 @@ func SupportsCollections(d Destination) bool {
 	return true
 }
 
+// WriteTimeouter is implemented by destinations that bound one Write call with
+// a limit of their own. The manager takes the limit into account when it sizes
+// the time it allows for a write: without it, a destination configured to wait
+// longer than the manager's default per attempt is cancelled by the manager
+// before its own limit is reached.
+type WriteTimeouter interface {
+	// WriteTimeout is the longest one Write call may take. Zero means no
+	// limit of its own.
+	WriteTimeout() time.Duration
+}
+
 // Attestation contains the data to be written to a destination.
 // This structure provides all the information a destination might need
 // for naming, tagging, or organizing the output. All fields are populated

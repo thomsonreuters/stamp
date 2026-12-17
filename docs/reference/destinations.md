@@ -381,6 +381,16 @@ For `s3`:
   (408), a `ConditionalRequestConflict` (409), and the store's own timeout
   while the caller still has time.
 
+**How long the manager waits.** The manager allows each destination three
+attempts, with 1 s and 2 s between them, and 5 s of slack. For a destination
+without a limit of its own an attempt is 30 s, which gives 98 s. The `s3`
+destination states its `timeout`, and the manager uses the longer of the two
+for each attempt, so `timeout=3m` allows about 9 minutes and 8 seconds in
+all. Destinations written one after the other add up, so a run with two
+destinations at `3m` is allowed twice that. When they are written in
+parallel, the slowest decides. A `timeout` shorter than 30 s does not shorten the
+manager's allowance.
+
 The AWS SDK also retries some failures on its own before an error reaches the
 destination, so a persistent outage takes longer to surface than the manager's
 retry settings alone suggest.

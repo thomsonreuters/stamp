@@ -249,6 +249,13 @@ func (d *Destination) current(ctx context.Context) (store.Store, []string, error
 	return d.store, slices.Clone(d.config.Algorithms), nil
 }
 
+// WriteTimeout is the limit on one write, so the manager allows for it.
+func (d *Destination) WriteTimeout() time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.config.Timeout
+}
+
 // Write stores one attestation under each of its subject digests.
 func (d *Destination) Write(ctx context.Context, attestation *destination.Attestation) (*destination.WriteResult, error) {
 	if attestation == nil {

@@ -176,7 +176,7 @@ func (m *Manager) Write(ctx context.Context, attestation *Attestation, opts Writ
 	// Calculate appropriate timeout for retries
 	timeout := opts.Timeout
 	if timeout == 0 {
-		timeout = m.calculateTimeout()
+		timeout = m.calculateTimeout(destinations, opts.Parallel)
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -205,11 +205,39 @@ func (m *Manager) Write(ctx context.Context, attestation *Attestation, opts Writ
 	return result, err
 }
 
-// calculateTimeout calculates an appropriate timeout based on retry policy.
-func (m *Manager) calculateTimeout() time.Duration {
-	perRequestTimeout := m.config.DefaultTimeout
+// writeBuffer is the slack added to the time allowed for a write.
+const writeBuffer = 5 * time.Second
 
-	// Calculate total delay time for exponential backoff
+// calculateTimeout sizes the time allowed for writing to the destinations,
+// retries included. Each destination needs its attempts at the longer of the
+// manager's per-attempt timeout and the limit the destination states for
+// itself (WriteTimeouter), plus the waits between attempts. Destinations
+// written one after the other add up; parallel ones overlap, so the slowest
+// decides.
+func (m *Manager) calculateTimeout(destinations map[string]Destination, parallel bool) time.Duration {
+	var total time.Duration
+	for _, dest := range destinations {
+		budget := m.destinationBudget(dest)
+		if parallel {
+			total = max(total, budget)
+		} else {
+			total += budget
+		}
+	}
+	if total == 0 { // no destinations given: size for one default destination
+		total = m.destinationBudget(nil)
+	}
+	return total + writeBuffer
+}
+
+// destinationBudget is the time one destination may need: every attempt at its
+// per-attempt limit, plus the waits between attempts (exponential backoff).
+func (m *Manager) destinationBudget(dest Destination) time.Duration {
+	perAttempt := m.config.DefaultTimeout
+	if timeouter, ok := dest.(WriteTimeouter); ok {
+		perAttempt = max(perAttempt, timeouter.WriteTimeout())
+	}
+
 	totalDelay := time.Duration(0)
 	delay := m.config.RetryPolicy.InitialDelay
 	for i := 1; i < m.config.RetryPolicy.MaxAttempts; i++ {
@@ -218,8 +246,7 @@ func (m *Manager) calculateTimeout() time.Duration {
 		delay = min(delay, m.config.RetryPolicy.MaxDelay)
 	}
 
-	// Total timeout = (attempts * per-request timeout) + total delays + buffer
-	return (time.Duration(m.config.RetryPolicy.MaxAttempts) * perRequestTimeout) + totalDelay + (5 * time.Second)
+	return time.Duration(m.config.RetryPolicy.MaxAttempts)*perAttempt + totalDelay
 }
 
 // selectDestinations returns the destinations to write to based on the options.
