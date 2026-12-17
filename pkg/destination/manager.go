@@ -173,12 +173,7 @@ func (m *Manager) Write(ctx context.Context, attestation *Attestation, opts Writ
 		return nil, ErrNoDestinationsConfigured
 	}
 
-	// Calculate appropriate timeout for retries
-	timeout := opts.Timeout
-	if timeout == 0 {
-		timeout = m.calculateTimeout(destinations, opts.Parallel)
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, m.timeoutFor(destinations, opts))
 	defer cancel()
 
 	var result *ManagerWriteResult
@@ -203,6 +198,20 @@ func (m *Manager) Write(ctx context.Context, attestation *Attestation, opts Writ
 		"failure_policy", string(opts.FailurePolicy))
 
 	return result, err
+}
+
+// WriteTimeout reports how long Write would allow for writing with opts: the
+// explicit opts.Timeout, or else the time sized from the retry policy and the
+// limits the selected destinations state for themselves.
+func (m *Manager) WriteTimeout(opts WriteOptions) time.Duration {
+	return m.timeoutFor(m.selectDestinations(opts.Destinations), opts)
+}
+
+func (m *Manager) timeoutFor(destinations map[string]Destination, opts WriteOptions) time.Duration {
+	if opts.Timeout != 0 {
+		return opts.Timeout
+	}
+	return m.calculateTimeout(destinations, opts.Parallel)
 }
 
 // writeBuffer is the slack added to the time allowed for a write.
