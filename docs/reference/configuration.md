@@ -161,10 +161,11 @@ the following fields:
   Defaults to the global `pipeline.settings.failure_policy`.
 - `rekor` (object, optional) — per-workflow transparency-log settings. See
   below.
+- `destinations` (list, optional) — where this workflow persists its
+  attestations. Each entry has a `type` (`file` or `s3`), an optional `name`,
+  and a `config` map. When set, it replaces the destination `--persist` would
+  select. See "Destinations" below.
 - `attestors` (list, required) — the attestors to run, in order.
-
-Workflow-level output destinations are not currently configurable via YAML;
-see "Destinations" below.
 
 Each entry in `attestors` is an object with:
 
@@ -229,6 +230,12 @@ A workflow is rejected at load time if:
 - Any attestor entry has an empty `name` or `type`.
 - Two attestors in the same workflow share a `name`.
 - `failure_policy` or `output_mode` is set to an unknown value.
+- A `destinations` entry has no `type`, or two entries share an explicit
+  `name`.
+
+Whether a destination's `type` exists and its `config` is valid is checked
+when the workflow runs, before any attestor executes, because that needs the
+destination registry.
 
 ## Per-attestor config blocks
 
@@ -255,17 +262,39 @@ only place where they are guaranteed to be current.
 ## Destinations
 
 The destination subsystem (`pkg/destination`) is a plugin registry with a
-`Manager` that handles parallel writes, retries, and failure policies. One
-destination implementation (`file`) ships in-tree.
+`Manager` that handles parallel writes, retries, and failure policies. Two
+destination implementations ship in-tree: `file` and `s3`.
 
-Today the destination manager is constructed and configured exclusively by
-the `stamp run --persist` flow. When `--persist` is set, a single file
-destination is created using `--template` (or its default), `--force`, and a
-fixed set of file-destination defaults. Workflow YAML does not yet expose
-a `destinations:` field; that wiring is planned but not present in the
-current codebase.
+Where attestations are written is chosen in one of three ways:
 
-To configure where attestations are written today:
+- A workflow's `destinations:` list, for workflow mode. No flag is needed.
+- `stamp run --attestor <id> --persist`, which writes to a file destination
+  configured from `--template` (or its default) and `--force`.
+- `--persist --destination <type>` with `--destination-set key=value`, for
+  another type from the command line. The same settings can come from the
+  `commands.run.destination` and `commands.run.destination_set` keys.
+
+In a workflow:
+
+```yaml
+workflows:
+  - name: ci-build
+    destinations:
+      - type: s3
+        config:
+          bucket: my-attestations
+          region: us-east-1
+          algorithms: [gitCommit]
+      - name: local-copy
+        type: file
+        config:
+          path: ./attestations/${workflow}/${attestor}-${id}.sigstore.json
+    attestors:
+      - name: source
+        type: git
+```
+
+For a single attestor from the command line:
 
 ```sh
 stamp run \
@@ -276,9 +305,14 @@ stamp run \
     --force
 ```
 
+Destinations are built before any attestor runs, and a setting that a
+destination does not have is an error, not ignored. An S3 destination has no
+credential settings and uses the default AWS credential chain.
+
 See the [Use path templates](../how-to/cli/use-path-templates.md) how-to for
 the supported variables and the [destinations reference](destinations.md) for
-the file destination's configuration keys.
+each destination's configuration keys, how a workflow's destinations replace
+`--persist`, and the S3 object layout.
 
 ## See also
 

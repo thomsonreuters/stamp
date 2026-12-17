@@ -96,9 +96,14 @@ workflows:
 
 - A workflow's `destinations:` **replaces** the destination `--persist` would
   select for that workflow. A workflow without the field is unchanged.
-- Every destination receives every attestation the workflow produces. With
-  several, a failure on one is handled by the failure policy (see below); the
-  pipeline uses `fail-fast`, so a failed write fails the run.
+- Every destination receives every attestation the workflow produces. The
+  manager writes with `fail-fast`, so a failed write stops the remaining
+  writes for that attestation. What that means for the run depends on the
+  workflow's `failure_policy`: with `fail-fast` (the default) the run fails;
+  with `continue` the failure is logged at error level and the workflow
+  still completes successfully, with the attestation signed but not
+  persisted. For a single attestor under `--persist`, a failed write fails
+  the run.
 - Names default to the type and are made unique: two unnamed `s3` entries are
   `s3` and `s3-2`. A name given explicitly is never taken by a default,
   whatever the order of the entries. Two entries with the same explicit name
@@ -267,8 +272,9 @@ variables and no key template.
   that cannot be sent as a header is dropped, and never fails the write.
 
 Writes to several subject prefixes are not atomic. Every write is
-idempotent, so running the job again repairs a partial one, and the
-`fail-fast` policy fails the job so the gap is visible.
+idempotent, so running the job again repairs a partial one. Under the default
+failure policy a failed write fails the job, so the gap is visible; with a
+workflow `failure_policy: continue` it is only logged.
 
 The `WriteResult` carries the `s3://` location and ETag of the first object,
 in key order, and `Metadata` with the object count, how many already
@@ -311,7 +317,7 @@ Scope a writer to the prefixes it should write. Because a statement can carry
 more digests than a role may write, set `algorithms` to match. A git
 attestation, for example, carries `gitCommit` and also a `sha256` of the
 commit. A role limited to `gitCommit/` that leaves `algorithms` unset would
-be denied on the `sha256/` write and fail the job; with
+be denied on the `sha256/` write and fail that write; with
 `algorithms: [gitCommit]` that write is never attempted.
 
 These policies are examples to adapt: replace the bucket name, and the prefix
