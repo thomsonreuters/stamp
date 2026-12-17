@@ -44,6 +44,7 @@ type mappedFlag struct {
 var mappedGroups = map[string]plugincobra.FlagGroup{
 	"run_flags":            RunFlags,
 	"store_location_flags": StoreLocationFlags,
+	"store_timeout_flags":  StoreTimeoutFlags,
 	"store_put_flags":      StorePutFlags,
 	"store_get_flags":      StoreGetFlags,
 }
@@ -52,7 +53,7 @@ var mappedGroups = map[string]plugincobra.FlagGroup{
 // command, with the groups that supply them.
 var mappedCommands = map[string][]string{
 	"commands.run.":   {"run_flags"},
-	"commands.store.": {"store_location_flags", "store_put_flags", "store_get_flags"},
+	"commands.store.": {"store_location_flags", "store_timeout_flags", "store_put_flags", "store_get_flags"},
 }
 
 func readYAML(t *testing.T, name string, out any) {

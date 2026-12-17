@@ -43,6 +43,7 @@ func GetAllFlagGroups() map[string]plugincobra.FlagGroup {
 		"store:get":      StoreGetFlags,
 		"store:location": StoreLocationFlags,
 		"store:put":      StorePutFlags,
+		"store:timeout":  StoreTimeoutFlags,
 		"upload":         UploadFlags,
 		"verify":         VerifyFlags,
 	}

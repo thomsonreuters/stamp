@@ -96,13 +96,6 @@ var StoreLocationFlags = plugincobra.FlagGroup{
 			Requires: []string{"dir"},
 		},
 	},
-	"timeout": {
-		Name:       "timeout",
-		ConfigPath: Timeout,
-		Type:       plugincobra.DurationFlag,
-		Default:    30 * time.Second,
-		Help:       "Time limit for one lookup or write on an S3 store, retries included; the same setting as settings.timeout",
-	},
 	"max-object-size": {
 		Name:       "max-object-size",
 		ConfigPath: StoreMaxObjectSize,
@@ -122,6 +115,23 @@ var StoreLocationFlags = plugincobra.FlagGroup{
 		Constraints: &plugincobra.FlagConstraints{
 			MinValue: new(0),
 		},
+	},
+}
+
+// StoreTimeoutFlags carry the --timeout flag of the store commands. It writes
+// settings.timeout, the same setting `stamp run` registers through
+// ExecutionFlags, so it lives in a group of its own with no constraints. Were it
+// in StoreLocationFlags, constraint validation would see that group as
+// applicable to `stamp run` (it matches groups by config path) and enforce the
+// store's constraints, such as TLS on a saved commands.store.endpoint, on runs
+// that do not use a store.
+var StoreTimeoutFlags = plugincobra.FlagGroup{
+	"timeout": {
+		Name:       "timeout",
+		ConfigPath: Timeout,
+		Type:       plugincobra.DurationFlag,
+		Default:    30 * time.Second,
+		Help:       "Time limit for one lookup or write on an S3 store, retries included; the same setting as settings.timeout",
 	},
 }
 

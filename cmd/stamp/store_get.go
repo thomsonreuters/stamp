@@ -67,6 +67,7 @@ S3 uses the default AWS credential chain. There are no credential flags.`,
 
 func init() {
 	_ = plugincobra.ApplyFlagGroup(storeGetCmd, flags.StoreLocationFlags)
+	_ = plugincobra.ApplyFlagGroup(storeGetCmd, flags.StoreTimeoutFlags)
 	_ = plugincobra.ApplyFlagGroup(storeGetCmd, flags.StoreGetFlags)
 
 	storeCmd.AddCommand(storeGetCmd)

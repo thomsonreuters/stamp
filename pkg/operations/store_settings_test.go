@@ -117,7 +117,7 @@ func TestStoreOperationsOnlyReadSettingsTheCommandsCanSet(t *testing.T) {
 			require.NoError(t, op.Validate([]string{bundlePath}), name)
 			require.NoError(t, op.Execute(t.Context(), []string{bundlePath}), name)
 
-			canSet := settable(flags.StoreLocationFlags, flags.StorePutFlags)
+			canSet := settable(flags.StoreLocationFlags, flags.StoreTimeoutFlags, flags.StorePutFlags)
 			for _, key := range cfg.keys() {
 				assert.True(t, canSet[key], "%s: the put operation reads %q, which no flag of `stamp store put` can set", name, key)
 			}
@@ -139,7 +139,7 @@ func TestStoreOperationsOnlyReadSettingsTheCommandsCanSet(t *testing.T) {
 			require.NoError(t, op.Validate(), name)
 			require.NoError(t, op.Execute(t.Context()), name)
 
-			canSet := settable(flags.StoreLocationFlags, flags.StoreGetFlags)
+			canSet := settable(flags.StoreLocationFlags, flags.StoreTimeoutFlags, flags.StoreGetFlags)
 			for _, key := range cfg.keys() {
 				assert.True(t, canSet[key], "%s: the get operation reads %q, which no flag of `stamp store get` can set", name, key)
 			}

@@ -556,13 +556,6 @@ store_location_flags:
     requires: [dir]
     used_by: [store put, store get]
 
-  timeout:
-    flag: --timeout
-    config_path: settings.timeout
-    type: duration
-    default: 30s
-    used_by: [store put, store get]
-
   max-object-size:
     flag: --max-object-size
     config_path: commands.store.max_object_size
@@ -575,6 +568,16 @@ store_location_flags:
     config_path: commands.store.max_objects
     type: integer
     default: 0
+    used_by: [store put, store get]
+
+# --timeout of the store commands. It is the settings.timeout that `stamp run`
+# registers too, so it is a group of its own, without constraints.
+store_timeout_flags:
+  timeout:
+    flag: --timeout
+    config_path: settings.timeout
+    type: duration
+    default: 30s
     used_by: [store put, store get]
 
 # Flags of `stamp store put`

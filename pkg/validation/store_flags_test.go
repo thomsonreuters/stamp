@@ -26,9 +26,9 @@ import (
 // storeGroups are the flag groups of each store command.
 func storeGroups(command string) []plugincobra.FlagGroup {
 	if command == "get" {
-		return []plugincobra.FlagGroup{flags.StoreLocationFlags, flags.StoreGetFlags}
+		return []plugincobra.FlagGroup{flags.StoreLocationFlags, flags.StoreTimeoutFlags, flags.StoreGetFlags}
 	}
-	return []plugincobra.FlagGroup{flags.StoreLocationFlags, flags.StorePutFlags}
+	return []plugincobra.FlagGroup{flags.StoreLocationFlags, flags.StoreTimeoutFlags, flags.StorePutFlags}
 }
 
 func storeConstraints(t *testing.T, command string, extra map[string]any, args ...string) error {
@@ -132,4 +132,38 @@ func TestStoreGetFlags_SubjectIsRequired(t *testing.T) {
 // put has no --subject, and needs none: the statement says what the bundle is about.
 func TestStorePutFlags_DoNotRequireASubject(t *testing.T) {
 	assert.NoError(t, storeConstraints(t, "put", nil, "--dir", "d", "--algorithm", "gitCommit,gitTree"))
+}
+
+// A store configuration saved in the config file reaches every command, since
+// the file is shared. Constraints of the store flags, such as TLS for the
+// endpoint, must not apply to a command that has no store flags: --timeout is
+// registered by both `stamp run` and the store commands under the same config
+// path, and that alone must not make the store's constraints apply to a run.
+func TestStoreConfiguration_DoesNotConstrainAnUnrelatedRun(t *testing.T) {
+	saved := map[string]any{
+		flags.StoreBucket:   "evidence",
+		flags.StoreEndpoint: "http://localhost:9000", // plain http, and no --insecure
+		flags.StoreRegion:   "us-east-1",
+	}
+	groups := []plugincobra.FlagGroup{flags.RunFlags, flags.ExecutionFlags}
+
+	require.NoError(t, constraintsFor(t, groups, saved, "--attestor", "git", "--timeout", "10s"))
+	require.NoError(t, constraintsFor(t, groups, saved, "--attestor", "git"))
+
+	// The same saved configuration still binds the store commands.
+	err := constraintsFor(t, storeGroups("put"), saved)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requires --insecure")
+}
+
+// The reverse also holds: a store command registers --timeout, which `stamp
+// run` registers through the execution group, and must not be held to the
+// execution group's constraints.
+func TestStoreCommand_IsNotConstrainedByTheExecutionGroup(t *testing.T) {
+	saved := map[string]any{flags.PipelineFailurePolicy: "no-such-policy", flags.MaxRetries: -3}
+
+	require.NoError(t, storeConstraints(t, "put", saved, "--dir", "d", "--timeout", "5s"))
+
+	err := constraintsFor(t, []plugincobra.FlagGroup{flags.RunFlags, flags.ExecutionFlags}, saved, "--attestor", "git")
+	require.Error(t, err, "the same saved values do constrain a run")
 }
