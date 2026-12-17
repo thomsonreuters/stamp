@@ -228,28 +228,38 @@ func (d *Destination) GetConfigSchema() []destination.ConfigField {
 	}
 }
 
-// current returns the store, opening it on first use, together with the digest
-// names it may write under. Both come from the same configuration, read under
-// one lock: a write that took them separately could pair one configuration's
-// bucket with another's filter. Callers use the pair for the whole operation.
-func (d *Destination) current(ctx context.Context) (store.Store, []string, error) {
+// snapshot is what one operation uses from the configuration. It is taken under
+// one lock and used throughout: a write that read the store, the digest filter
+// and the time limit separately could mix one configuration's bucket with
+// another's filter or limit.
+type snapshot struct {
+	store      store.Store
+	algorithms []string
+	timeout    time.Duration
+}
+
+// snapshot returns the current configuration's store, opening it on first use,
+// with the digest names it may write under and the time limit of one write.
+func (d *Destination) snapshot(ctx context.Context) (snapshot, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	if d.store == nil {
 		if d.config.Bucket == "" {
-			return nil, nil, errors.New("s3 destination is not configured: bucket is required")
+			return snapshot{}, errors.New("s3 destination is not configured: bucket is required")
 		}
 		s, err := d.open(ctx, d.config.storeConfig(d.observer))
 		if err != nil {
-			return nil, nil, err
+			return snapshot{}, err
 		}
 		d.store = s
 	}
-	return d.store, slices.Clone(d.config.Algorithms), nil
+	return snapshot{store: d.store, algorithms: slices.Clone(d.config.Algorithms), timeout: d.config.Timeout}, nil
 }
 
-// WriteTimeout is the limit on one write, so the manager allows for it.
+// WriteTimeout is the limit on one write, so the manager allows for it. Write
+// enforces the same value itself, whatever limit the store carries, so the
+// figure announced here is an upper bound on one write.
 func (d *Destination) WriteTimeout() time.Duration {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -269,13 +279,18 @@ func (d *Destination) Write(ctx context.Context, attestation *destination.Attest
 		return nil, destination.NewDestinationError(destinationType, "context_cancelled", err, false)
 	}
 
-	st, algorithms, err := d.current(ctx)
+	snap, err := d.snapshot(ctx)
 	if err != nil {
 		return nil, destination.NewDestinationError(destinationType, "open_store", err, false)
 	}
 
+	// The limit of the configuration the write started under. The caller's ctx
+	// is kept for classifying the error: only its own expiry is final.
+	putCtx, cancel := context.WithTimeout(ctx, snap.timeout)
+	defer cancel()
+
 	start := time.Now()
-	put, err := st.Put(ctx, attestation.Bundle, store.FilterSubjects(attestation.Subjects, algorithms), putOptions(attestation)...)
+	put, err := snap.store.Put(putCtx, attestation.Bundle, store.FilterSubjects(attestation.Subjects, snap.algorithms), putOptions(attestation)...)
 	if err != nil {
 		return nil, destination.NewDestinationError(destinationType, "put",
 			fmt.Errorf("failed to store attestation %s: %w", attestation.ID, err), retryable(ctx, err))
@@ -341,11 +356,11 @@ func (d *Destination) WriteBatch(
 
 // HealthCheck verifies the bucket is reachable.
 func (d *Destination) HealthCheck(ctx context.Context) error {
-	st, _, err := d.current(ctx)
+	snap, err := d.snapshot(ctx)
 	if err != nil {
 		return destination.NewDestinationError(destinationType, "health_check", err, false)
 	}
-	if err := st.HealthCheck(ctx); err != nil {
+	if err := snap.store.HealthCheck(ctx); err != nil {
 		return destination.NewDestinationError(destinationType, "health_check", err, false)
 	}
 	return nil

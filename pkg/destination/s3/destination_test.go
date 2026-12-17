@@ -990,3 +990,61 @@ func TestDestination_WriteTimeoutIsTheConfiguredTimeout(t *testing.T) {
 
 	var _ destination.WriteTimeouter = d
 }
+
+// waitingStore blocks in Put until its context ends, as a hung bucket would.
+type waitingStore struct {
+	taggedStore
+	entered chan struct{}
+}
+
+func (s *waitingStore) Put(ctx context.Context, _ []byte, _ []intoto.Subject, _ ...store.PutOption) (*store.PutResult, error) {
+	close(s.entered)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The limit announced to the manager is the limit a write is held to, even when
+// the store was built without it (an injected store has a timeout of its own).
+func TestWrite_EnforcesTheAnnouncedTimeout(t *testing.T) {
+	hung := &waitingStore{entered: make(chan struct{})}
+	d := New(WithStore(hung))
+	require.NoError(t, d.Configure(map[string]any{"bucket": "b", "timeout": "50ms"}))
+	require.Equal(t, 50*time.Millisecond, d.WriteTimeout())
+
+	began := time.Now()
+	_, err := d.Write(t.Context(), attestation(`{"n":1}`, map[string]string{"gitCommit": commitSHA}))
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(began), 5*time.Second, "the write is cut off at its own limit")
+	assert.True(t, destination.IsRetryable(err), "the destination's own limit expiring is retryable while the caller has time")
+}
+
+// A write that began under one configuration keeps its time limit when Configure
+// changes it: the limit is part of the snapshot, like the store and the filter.
+func TestWrite_AConfigureDuringAWriteKeepsThatWritesTimeout(t *testing.T) {
+	hung := &waitingStore{entered: make(chan struct{})}
+	d := New()
+	d.open = func(_ context.Context, cfg store.S3Config) (store.Store, error) {
+		if cfg.Bucket == "bucket-a" {
+			return hung, nil
+		}
+		return &taggedStore{bucket: cfg.Bucket, rec: &writeRecorder{}}, nil
+	}
+	require.NoError(t, d.Configure(map[string]any{"bucket": "bucket-a", "timeout": "100ms"}))
+
+	errs := make(chan error, 1)
+	go func() {
+		_, err := d.Write(t.Context(), attestation(`{"n":1}`, map[string]string{"gitCommit": commitSHA}))
+		errs <- err
+	}()
+	<-hung.entered
+	require.NoError(t, d.Configure(map[string]any{"bucket": "bucket-b", "timeout": "1h"}))
+
+	select {
+	case err := <-errs:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the write took the new configuration's hour-long limit")
+	}
+	assert.Equal(t, time.Hour, d.WriteTimeout(), "the next write is announced and held to the new limit")
+}
