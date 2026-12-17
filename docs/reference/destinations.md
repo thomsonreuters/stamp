@@ -358,8 +358,9 @@ A reader of the whole bucket:
 }
 ```
 
-With a `prefix`, add it to both resources and limit `s3:ListBucket` with an
-`s3:prefix` condition. If the bucket uses SSE-KMS, writers also need
+With a `prefix`, add it only to object resource ARNs. Keep the bucket ARN
+unchanged and restrict `s3:ListBucket` with an `s3:prefix` condition.
+If the bucket uses SSE-KMS, writers also need
 `kms:GenerateDataKey` and readers `kms:Decrypt` on the key. Conditional writes
 are exercised in this repository against S3-compatible stand-ins; confirm that
 `PutObject` alone is enough under your own bucket policy before relying on a
