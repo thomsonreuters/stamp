@@ -14,10 +14,21 @@
 
 package store
 
+import "os"
+
 // SetLinkFile replaces the hard-link function for a test and returns a function
-// that restores it.
+// that restores it. The replacement sees the paths inside the store root.
 func SetLinkFile(fn func(oldname, newname string) error) func() {
 	previous := linkFile
-	linkFile = fn
+	linkFile = func(_ *os.Root, oldname, newname string) error { return fn(oldname, newname) }
 	return func() { linkFile = previous }
+}
+
+// SetAncestorCheck replaces the check that refuses symbolic links below the
+// root, for a test that shows the root confinement holds without it. It returns
+// a function that restores the check.
+func SetAncestorCheck(fn func(root *os.Root, dir string) error) func() {
+	previous := checkAncestors
+	checkAncestors = fn
+	return func() { checkAncestors = previous }
 }

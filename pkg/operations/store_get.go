@@ -292,6 +292,11 @@ func (o *StoreGetOp) getError(err error, key store.Key) error {
 			"The store holds more under this digest than the read limit allows, which can mean junk was written there",
 			"Raise --max-objects or --max-object-size only if the volume is expected",
 		)
+	case errors.Is(err, store.ErrUnsafePath):
+		return wrapped.Suggest(
+			"The store directory has a symbolic link below --dir, which the store never follows because it could lead outside the directory",
+			"Replace the link with a real directory, or point --dir at the link's target. --dir itself may be a link",
+		)
 	default:
 		return wrapped.Suggest(
 			"A lookup that cannot be answered completely fails, because a partial answer could hide evidence",

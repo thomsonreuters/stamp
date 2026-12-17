@@ -16,12 +16,16 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/thomsonreuters/stamp/pkg/intoto"
@@ -34,6 +38,10 @@ const tmpDirName = ".tmp"
 const (
 	dirMode  os.FileMode = 0o755
 	fileMode os.FileMode = 0o644
+
+	// stagingMode is the mode of a staged file until it is linked into place;
+	// writeAndSync then applies fileMode.
+	stagingMode os.FileMode = 0o600
 )
 
 // FileConfig configures a FileStore.
@@ -76,8 +84,13 @@ type FileStore struct {
 
 var _ Store = (*FileStore)(nil)
 
-// linkFile creates a hard link. It is a variable so tests can make it fail.
-var linkFile = os.Link
+// linkFile creates a hard link inside root. It is a variable so tests can make it fail.
+var linkFile = func(root *os.Root, oldname, newname string) error { return root.Link(oldname, newname) }
+
+// checkAncestors refuses a directory path that has a symbolic link in it. It is
+// a variable so a test can bypass it and show that the root confinement holds
+// on its own, as it must if a link is swapped in after the check.
+var checkAncestors = checkNoSymlinks
 
 // NewFileStore returns a store rooted at cfg.Root.
 func NewFileStore(cfg FileConfig) (*FileStore, error) {
@@ -100,9 +113,16 @@ func NewFileStore(cfg FileConfig) (*FileStore, error) {
 // Root returns the store root directory.
 func (s *FileStore) Root() string { return s.root }
 
-// path returns the filesystem path of an object name.
+// rel returns the path of an object name inside the root, slash-separated.
+func (s *FileStore) rel(name string) string {
+	return JoinPrefix(s.prefix, name)
+}
+
+// path returns where an object lives on disk. It is for reporting only:
+// operations use root-relative paths through an os.Root and never this string,
+// so a symbolic link in it cannot lead them outside the root.
 func (s *FileStore) path(name string) string {
-	return filepath.Join(s.root, filepath.FromSlash(JoinPrefix(s.prefix, name)))
+	return filepath.Join(s.root, filepath.FromSlash(s.rel(name)))
 }
 
 // Get returns every verified bundle stored under the subject digest.
@@ -122,52 +142,84 @@ func (s *FileStore) get(ctx context.Context, algorithm, value string) (getResult
 		return getResult{key: key}, ctxErr
 	}
 
-	dir := s.path(key.Prefix())
-	listing, err := s.list(dir)
+	root, err := os.OpenRoot(s.root)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		root = nil // nothing has been stored yet: every prefix is empty
+	case err != nil:
+		return getResult{key: key}, fmt.Errorf("open the store root: %w", err)
+	default:
+		defer func() { _ = root.Close() }()
+	}
+
+	dir := strings.TrimSuffix(s.rel(key.Prefix()), "/")
+	listing, err := s.list(root, dir)
 	if err != nil {
 		return getResult{key: key}, fmt.Errorf("list %s: %w", key.Prefix(), err)
 	}
 
 	bundles, dropped, err := collectBundles(ctx, key.Prefix(), listing, s.limits, s.parallelism, s.observer,
 		func(_ context.Context, info ObjectInfo) ([]byte, error) {
-			return s.readObject(filepath.Join(dir, info.Name))
+			return s.readObject(root, path.Join(dir, info.Name))
 		})
 	return getResult{key: key, bundles: bundles, dropped: dropped}, err
 }
 
 // list returns the entries of dir and reports the listing. A directory that
 // does not exist is an empty prefix.
-func (s *FileStore) list(dir string) ([]ObjectInfo, error) {
+func (s *FileStore) list(root *os.Root, dir string) ([]ObjectInfo, error) {
 	start := time.Now()
-	listing, err := listDir(dir)
+	listing, err := listDir(root, dir)
 	s.observer.ObserveList(ListEvent{Duration: time.Since(start), Pages: 1, Objects: len(listing), Err: err})
 	return listing, err
 }
 
-func listDir(dir string) ([]ObjectInfo, error) {
-	entries, err := os.ReadDir(dir)
+// listDir lists dir, a slash-separated path inside root. A nil root, or a
+// directory that does not exist, is empty. A symbolic link on the way is an
+// error, not an empty answer: failing closed keeps a redirect from hiding or
+// supplying evidence.
+func listDir(root *os.Root, dir string) ([]ObjectInfo, error) {
+	if root == nil {
+		return nil, nil
+	}
+	if err := checkAncestors(root, dir); err != nil {
+		return nil, err
+	}
+
+	handle, err := root.Open(filepath.FromSlash(dir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = handle.Close() }()
 
-	listing := make([]ObjectInfo, 0, len(entries))
-	for _, entry := range entries {
-		info, infoErr := entry.Info()
-		if infoErr != nil {
-			return nil, fmt.Errorf("stat %s: %w", entry.Name(), infoErr)
+	names, err := handle.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(names)
+
+	listing := make([]ObjectInfo, 0, len(names))
+	for _, name := range names {
+		// Lstat through the root, not the directory entry's own Info, which
+		// would stat by plain path.
+		info, statErr := root.Lstat(filepath.FromSlash(path.Join(dir, name)))
+		if statErr != nil {
+			return nil, fmt.Errorf("stat %s: %w", name, statErr)
 		}
-		listing = append(listing, ObjectInfo{Name: entry.Name(), Size: info.Size()})
+		listing = append(listing, ObjectInfo{Name: name, Size: info.Size()})
 	}
 	return listing, nil
 }
 
-// readObject reads one regular file. Anything else, such as a symlink or a
-// directory, reads as no data and is dropped by the digest check.
-func (s *FileStore) readObject(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
+// readObject reads one regular file, given its path inside root. Anything else,
+// such as a symlink or a directory, reads as no data and is dropped by the
+// digest check.
+func (s *FileStore) readObject(root *os.Root, rel string) ([]byte, error) {
+	native := filepath.FromSlash(rel)
+	info, err := root.Lstat(native)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +227,7 @@ func (s *FileStore) readObject(path string) ([]byte, error) {
 		return nil, nil
 	}
 
-	file, err := os.Open(path)
+	file, err := root.Open(native)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +239,7 @@ func (s *FileStore) readObject(path string) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > s.limits.MaxObjectSize {
-		return nil, fmt.Errorf("%w: %s", ErrObjectTooLarge, filepath.Base(path))
+		return nil, fmt.Errorf("%w: %s", ErrObjectTooLarge, path.Base(rel))
 	}
 	return data, nil
 }
@@ -200,15 +252,23 @@ func (s *FileStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Su
 		return nil, err
 	}
 
+	root, err := s.openRootForWrite()
+	if err != nil {
+		// Every key would fail the same way; report the first, as a failed write.
+		s.observer.ObserveWrite(WriteEvent{Key: keys[0], Outcome: WriteFailed, Attempts: 1, Err: err})
+		return nil, fmt.Errorf("write %s: %w", keys[0], err)
+	}
+	defer func() { _ = root.Close() }()
+
 	digest := BundleDigest(bundle)
 	result := &PutResult{Objects: make([]PutObject, 0, len(keys))}
 	for _, key := range keys {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		target := s.path(key.ObjectName(digest))
+		name := key.ObjectName(digest)
 		writeStart := time.Now()
-		created, writeErr := s.writeNew(target, bundle)
+		created, writeErr := s.writeNew(root, s.rel(name), bundle)
 		s.observer.ObserveWrite(WriteEvent{
 			Key: key, Duration: time.Since(writeStart), Outcome: writeOutcome(!created, writeErr), Attempts: 1, Err: writeErr,
 		})
@@ -217,7 +277,7 @@ func (s *FileStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Su
 		}
 		result.Objects = append(result.Objects, PutObject{
 			Key:      key,
-			Location: target,
+			Location: s.path(name),
 			ID:       digest,
 			Existed:  !created,
 		})
@@ -226,25 +286,75 @@ func (s *FileStore) Put(ctx context.Context, bundle []byte, subjects []intoto.Su
 	return result, nil
 }
 
-// writeNew writes data to target only if target does not exist, and reports
-// whether it created it.
-func (s *FileStore) writeNew(target string, data []byte) (bool, error) {
-	if err := os.MkdirAll(filepath.Dir(target), dirMode); err != nil {
+// openRootForWrite creates the store root if it is missing and opens it for
+// confined access. The root directory itself may be a symbolic link: that is
+// the operator's choice. Nothing below it may be.
+func (s *FileStore) openRootForWrite() (*os.Root, error) {
+	if err := os.MkdirAll(s.root, dirMode); err != nil {
+		return nil, fmt.Errorf("create the store root: %w", err)
+	}
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return nil, fmt.Errorf("open the store root: %w", err)
+	}
+	return root, nil
+}
+
+// ensureDir creates dir, a slash-separated path inside root, refusing to go
+// through a symbolic link.
+func ensureDir(root *os.Root, dir string) error {
+	if err := checkAncestors(root, dir); err != nil {
+		return err
+	}
+	return root.MkdirAll(filepath.FromSlash(dir), dirMode)
+}
+
+// checkNoSymlinks fails with ErrUnsafePath if any directory on the way to dir,
+// which is slash-separated and inside root, is a symbolic link or another
+// redirect. A component that does not exist yet ends the check: nothing below
+// it can be a link. This is the clear error; the os.Root is the backstop that
+// still refuses to leave the root if a link is swapped in after this runs.
+func checkNoSymlinks(root *os.Root, dir string) error {
+	current := ""
+	for part := range strings.SplitSeq(dir, "/") {
+		if part == "" {
+			continue
+		}
+		current = path.Join(current, part)
+		info, err := root.Lstat(filepath.FromSlash(current))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("inspect %s: %w", current, err)
+		}
+		if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			return fmt.Errorf("%w: %s is a symbolic link or other redirect, and the store does not follow those below its root",
+				ErrUnsafePath, current)
+		}
+	}
+	return nil
+}
+
+// writeNew writes data to rel, a path inside root, only if it does not exist,
+// and reports whether it created it.
+func (s *FileStore) writeNew(root *os.Root, rel string, data []byte) (bool, error) {
+	if err := ensureDir(root, path.Dir(rel)); err != nil {
 		return false, err
 	}
 	if s.noHardLinks {
-		return writeExclusive(target, data)
+		return writeExclusive(root, rel, data)
 	}
 
-	staged, err := s.stage(data)
+	staged, err := s.stage(root, data)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = os.Remove(staged) }()
+	defer func() { _ = root.Remove(filepath.FromSlash(staged)) }()
 
 	// The link fails if the target exists: the filesystem's conditional write.
 	// A reader never sees a partial file, because the target appears whole.
-	switch linkErr := linkFile(staged, target); {
+	switch linkErr := linkFile(root, filepath.FromSlash(staged), filepath.FromSlash(rel)); {
 	case linkErr == nil:
 		return true, nil
 	case errors.Is(linkErr, fs.ErrExist):
@@ -254,27 +364,40 @@ func (s *FileStore) writeNew(target string, data []byte) (bool, error) {
 	}
 }
 
+// stagingAttempts is how many random names stage tries before giving up.
+const stagingAttempts = 8
+
 // stage writes data to a temporary file under the store root, outside every
-// subject prefix so Get never lists it, and returns its path.
-func (s *FileStore) stage(data []byte) (string, error) {
-	tmpDir := filepath.Join(s.root, tmpDirName)
-	if err := os.MkdirAll(tmpDir, dirMode); err != nil {
+// subject prefix so Get never lists it, and returns its root-relative path.
+// The name is random and the file is created exclusively, inside the root, so
+// it cannot land anywhere else.
+func (s *FileStore) stage(root *os.Root, data []byte) (string, error) {
+	if err := ensureDir(root, tmpDirName); err != nil {
 		return "", err
 	}
-	file, err := os.CreateTemp(tmpDir, "put-*")
-	if err != nil {
-		return "", err
+	for range stagingAttempts {
+		name := path.Join(tmpDirName, "put-"+rand.Text())
+		file, err := root.OpenFile(filepath.FromSlash(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, stagingMode)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if err := writeAndSync(file, data); err != nil {
+			_ = root.Remove(filepath.FromSlash(name))
+			return "", err
+		}
+		return name, nil
 	}
-	if err := writeAndSync(file, data); err != nil {
-		_ = os.Remove(file.Name())
-		return "", err
-	}
-	return file.Name(), nil
+	return "", errors.New("could not find an unused staging file name")
 }
 
-// writeExclusive creates target only if it does not exist and writes data to it.
-func writeExclusive(target string, data []byte) (bool, error) {
-	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
+// writeExclusive creates rel, a path inside root, only if it does not exist and
+// writes data to it.
+func writeExclusive(root *os.Root, rel string, data []byte) (bool, error) {
+	native := filepath.FromSlash(rel)
+	file, err := root.OpenFile(native, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
 	if errors.Is(err, fs.ErrExist) {
 		return false, nil
 	}
@@ -282,7 +405,7 @@ func writeExclusive(target string, data []byte) (bool, error) {
 		return false, err
 	}
 	if err := writeAndSync(file, data); err != nil {
-		_ = os.Remove(target) // do not leave a truncated object for a later Put to trust
+		_ = root.Remove(native) // do not leave a truncated object for a later Put to trust
 		return false, err
 	}
 	return true, nil

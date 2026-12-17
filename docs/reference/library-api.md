@@ -385,14 +385,14 @@ s3Store, err := store.OpenS3Store(ctx, store.S3Config{
 
 `FileConfig`:
 
-| Field         | Meaning                                                                                           |
-| ------------- | ------------------------------------------------------------------------------------------------- |
-| `Root`        | Directory the store lives in. Created on first write.                                             |
-| `Prefix`      | Optional sub-directory under `Root`. Empty, `.` and `..` segments, and backslashes, are rejected. |
-| `Limits`      | What a read or write accepts. Zero fields take the defaults.                                      |
-| `Parallelism` | How many objects `Get` reads at once. Zero takes the default (8).                                 |
-| `Observer`    | Receives metrics events. Nil discards them.                                                       |
-| `NoHardLinks` | For filesystems that cannot hard-link. Writes use an exclusive create instead; see below.         |
+| Field         | Meaning                                                                                                          |
+| ------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `Root`        | Directory the store lives in. Created on first write. It may itself be a symbolic link; nothing below it may be. |
+| `Prefix`      | Optional sub-directory under `Root`. Empty, `.` and `..` segments, and backslashes, are rejected.                |
+| `Limits`      | What a read or write accepts. Zero fields take the defaults.                                                     |
+| `Parallelism` | How many objects `Get` reads at once. Zero takes the default (8).                                                |
+| `Observer`    | Receives metrics events. Nil discards them.                                                                      |
+| `NoHardLinks` | For filesystems that cannot hard-link. Writes use an exclusive create instead; see below.                        |
 
 `S3Config`:
 
@@ -485,6 +485,18 @@ object's identity: the same bundle with different hints is the same object.
 The file store accepts the option and ignores it. A `Store` implementation
 reads the hints with `store.PutMetadata(opts...)`.
 
+The file store never follows a symbolic link below its root. Every operation
+(creating directories, staging, linking, listing, and reading) goes through an
+`os.Root`, which refuses any path that would leave the root, and the store also
+refuses a symbolic link on the way to an object, with `ErrUnsafePath`. A write
+through a link is refused and creates nothing through it, and a read fails,
+never returning an empty or a partial answer. A link swapped in between the
+check and the use still cannot lead outside the root. The root directory itself
+may be a link, which is the operator's choice. An object that is itself a
+symbolic link is not followed either: it is dropped as an object whose bytes do
+not match its name. The tests create symbolic links, so they run on platforms
+where that is allowed; Windows junctions and mount points have not been tested.
+
 `FileConfig.NoHardLinks` is for filesystems that cannot create hard links,
 such as some network and FUSE mounts and FAT. The file store normally stages a
 temporary file and hard-links it into place, so a reader never sees a partial
@@ -499,15 +511,16 @@ silently.
 
 `Get` and `Put` wrap these sentinels, so match them with `errors.Is`:
 
-| Error               | Returned when                                                                        | `ErrorKind`        |
-| ------------------- | ------------------------------------------------------------------------------------ | ------------------ |
-| `ErrInvalidKey`     | An algorithm is not supported, or a value is not 16 to 128 lowercase hex characters. | `invalid_key`      |
-| `ErrEmptyBundle`    | `Put` is given no bytes.                                                             | `empty_bundle`     |
-| `ErrNoSubjects`     | None of a statement's digests can be used as a key.                                  | `no_subjects`      |
-| `ErrTooManyObjects` | A digest holds more objects than `Limits.MaxObjects`.                                | `too_many_objects` |
-| `ErrObjectTooLarge` | An object, or a bundle being written, exceeds `Limits.MaxObjectSize`.                | `object_too_large` |
-| context errors      | The context was canceled or its deadline passed.                                     | `canceled`         |
-| anything else       | The backend failed, for example an S3 error.                                         | `other`            |
+| Error               | Returned when                                                                                            | `ErrorKind`        |
+| ------------------- | -------------------------------------------------------------------------------------------------------- | ------------------ |
+| `ErrInvalidKey`     | An algorithm is not supported, or a value is not 16 to 128 lowercase hex characters.                     | `invalid_key`      |
+| `ErrEmptyBundle`    | `Put` is given no bytes.                                                                                 | `empty_bundle`     |
+| `ErrNoSubjects`     | None of a statement's digests can be used as a key.                                                      | `no_subjects`      |
+| `ErrTooManyObjects` | A digest holds more objects than `Limits.MaxObjects`.                                                    | `too_many_objects` |
+| `ErrObjectTooLarge` | An object, or a bundle being written, exceeds `Limits.MaxObjectSize`.                                    | `object_too_large` |
+| `ErrUnsafePath`     | A directory store finds a symbolic link below its root.                                                  | `unsafe_path`      |
+| context errors      | The context was canceled or its deadline passed.                                                         | `canceled`         |
+| anything else       | The backend failed, for example an S3 error.                                                             | `other`            |
 
 ```go
 switch {

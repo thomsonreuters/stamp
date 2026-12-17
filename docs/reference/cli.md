@@ -347,18 +347,18 @@ guide, see [Store attestations in S3](../how-to/cli/store-attestations-in-s3.md)
 Both subcommands take these flags. Exactly one of `--dir` and `--bucket` is
 needed.
 
-| Flag                        | Default   | Meaning                                                                                                                                                                |
-| --------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--dir <path>`              |           | Use a filesystem store rooted at this directory. Exclusive with `--bucket`.                                                                                            |
-| `--bucket <name>`           |           | Use an S3 store in this bucket. Exclusive with `--dir`.                                                                                                                |
-| `--region <region>`         | AWS chain | Region of the bucket. Requires `--bucket`.                                                                                                                             |
-| `--prefix <prefix>`         | empty     | Key prefix inside the store, for sharing one bucket or directory.                                                                                                      |
-| `--endpoint <url>`          | AWS       | Endpoint override for S3-compatible stores such as MinIO. Requires `--bucket`; plain `http://` also needs `--insecure`.                                                |
-| `--path-style`              | `false`   | Path-style S3 addressing, which most S3-compatible stores need. Requires `--bucket`.                                                                                   |
-| `--no-hard-links`           | `false`   | For a filesystem that cannot hard-link (some network and FUSE mounts, FAT): create objects directly. A crash mid-write can leave a truncated object. Requires `--dir`. |
-| `--max-object-size <bytes>` | 5 MiB     | Largest bundle to read or write. `0` takes the default.                                                                                                                |
-| `--max-objects <n>`         | 1000      | Most bundles one digest may hold before a lookup fails. `0` takes the default.                                                                                         |
-| `--timeout <duration>`      | `30s`     | Time limit for one S3 lookup or write, retries included. The same setting as `settings.timeout`.                                                                       |
+| Flag                        | Default   | Meaning                                                                                                                                                                 |
+| --------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--dir <path>`              |           | Use a filesystem store rooted at this directory. The directory may be a link; nothing below it may be, and a symbolic link there is refused. Exclusive with `--bucket`. |
+| `--bucket <name>`           |           | Use an S3 store in this bucket. Exclusive with `--dir`.                                                                                                                 |
+| `--region <region>`         | AWS chain | Region of the bucket. Requires `--bucket`.                                                                                                                              |
+| `--prefix <prefix>`         | empty     | Key prefix inside the store, for sharing one bucket or directory.                                                                                                       |
+| `--endpoint <url>`          | AWS       | Endpoint override for S3-compatible stores such as MinIO. Requires `--bucket`; plain `http://` also needs `--insecure`.                                                 |
+| `--path-style`              | `false`   | Path-style S3 addressing, which most S3-compatible stores need. Requires `--bucket`.                                                                                    |
+| `--no-hard-links`           | `false`   | For a filesystem that cannot hard-link (some network and FUSE mounts, FAT): create objects directly. A crash mid-write can leave a truncated object. Requires `--dir`.  |
+| `--max-object-size <bytes>` | 5 MiB     | Largest bundle to read or write. `0` takes the default.                                                                                                                 |
+| `--max-objects <n>`         | 1000      | Most bundles one digest may hold before a lookup fails. `0` takes the default.                                                                                          |
+| `--timeout <duration>`      | `30s`     | Time limit for one S3 lookup or write, retries included. The same setting as `settings.timeout`.                                                                        |
 
 The constraints are checked before anything is read or written: `--dir` and
 `--bucket` are exclusive, `--region`, `--endpoint`, and `--path-style` need

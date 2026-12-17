@@ -18,11 +18,13 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thomsonreuters/stamp/pkg/config/flags"
+	pkgerrors "github.com/thomsonreuters/stamp/pkg/errors"
 )
 
 // locationCases are store flag combinations that must be rejected, whichever
@@ -226,4 +228,31 @@ func TestStoreValidate_ReportsEveryProblemAtOnce(t *testing.T) {
 	for _, want := range []string{"mutually exclusive", "unsupported algorithm", "must not be negative"} {
 		assert.Contains(t, err.Error(), want, "one run shows all the problems, not just the first")
 	}
+}
+
+// A symbolic link below --dir is refused, and the error says what to do about it.
+func TestStoreOperations_RefuseALinkBelowTheStoreDirectory(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "sha256")); err != nil {
+		t.Skipf("cannot create symbolic links here: %v", err)
+	}
+	path := writeFile(t, t.TempDir(), "b.json", bundleFor(t, gitPred, gitSubject()))
+
+	put, _ := putOp(map[string]any{flags.StoreDir: dir})
+	putErr := put.Execute(t.Context(), []string{path})
+	get, _ := getOp(map[string]any{flags.StoreDir: dir, flags.StoreGetSubject: []string{"sha256:" + imageSHA}})
+	getErr := get.Execute(t.Context())
+
+	require.Error(t, putErr)
+	require.Error(t, getErr)
+	for name, err := range map[string]error{"put": putErr, "get": getErr} {
+		assert.Contains(t, err.Error(), "symbolic link", "%s: the cause is named", name)
+		var withSuggestions *pkgerrors.BaseError
+		require.ErrorAs(t, err, &withSuggestions, name)
+		assert.Contains(t, strings.Join(withSuggestions.Suggestions, " "), "Replace the link with a real directory", "%s: and so is the fix", name)
+	}
+	entries, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "nothing was written through the link")
+	assert.Nil(t, get.GetResult(), "a lookup that cannot be answered returns nothing")
 }

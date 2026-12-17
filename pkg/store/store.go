@@ -57,6 +57,10 @@ var (
 
 	// ErrObjectTooLarge is returned when an object, or a bundle being written, exceeds the size limit.
 	ErrObjectTooLarge = errors.New("object too large")
+
+	// ErrUnsafePath is returned when a directory store finds a symbolic link
+	// below its root. The store never follows one: it could lead outside the root.
+	ErrUnsafePath = errors.New("unsafe path in the store")
 )
 
 // Store keeps signed attestation bundles and finds them by subject digest.

@@ -121,6 +121,7 @@ const (
 	ErrorKindObjectTooLarge = "object_too_large"
 	ErrorKindEmptyBundle    = "empty_bundle"
 	ErrorKindNoSubjects     = "no_subjects"
+	ErrorKindUnsafePath     = "unsafe_path"
 	ErrorKindCanceled       = "canceled"
 	ErrorKindOther          = "other"
 )
@@ -141,6 +142,8 @@ func ErrorKind(err error) string {
 		return ErrorKindEmptyBundle
 	case errors.Is(err, ErrNoSubjects):
 		return ErrorKindNoSubjects
+	case errors.Is(err, ErrUnsafePath):
+		return ErrorKindUnsafePath
 	case isCanceled(err):
 		return ErrorKindCanceled
 	default:

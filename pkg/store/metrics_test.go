@@ -39,6 +39,8 @@ func TestErrorKind(t *testing.T) {
 		{store.ErrObjectTooLarge, store.ErrorKindObjectTooLarge},
 		{store.ErrEmptyBundle, store.ErrorKindEmptyBundle},
 		{store.ErrNoSubjects, store.ErrorKindNoSubjects},
+		{store.ErrUnsafePath, store.ErrorKindUnsafePath},
+		{fmt.Errorf("write sha256:ab: %w", store.ErrUnsafePath), store.ErrorKindUnsafePath},
 		{context.Canceled, store.ErrorKindCanceled},
 		{fmt.Errorf("read: %w", context.DeadlineExceeded), store.ErrorKindCanceled},
 		{errors.New("boom"), store.ErrorKindOther},

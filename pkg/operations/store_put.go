@@ -237,6 +237,11 @@ func (o *StorePutOp) putError(err error, path string) error {
 		)
 	case errors.Is(err, store.ErrObjectTooLarge):
 		return wrapped.Suggest("Raise the limit with --max-object-size if this bundle is expected to be large")
+	case errors.Is(err, store.ErrUnsafePath):
+		return wrapped.Suggest(
+			"The store directory has a symbolic link below --dir, which the store never follows because it could lead outside the directory",
+			"Replace the link with a real directory, or point --dir at the link's target. --dir itself may be a link",
+		)
 	default:
 		return wrapped.Suggest(
 			"Writes are idempotent: run the command again to repair a partial write",
