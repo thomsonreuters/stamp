@@ -151,6 +151,7 @@ func (o *StoreGetOp) Validate() error {
 // Execute looks up each subject. It fails, returning nothing, if the store
 // cannot answer for any of them: a partial answer could hide real evidence.
 func (o *StoreGetOp) Execute(ctx context.Context) error {
+	o.result = nil
 	keys, err := o.subjects()
 	if err != nil {
 		return pkgerrors.WrapWithContext(err, "store", "subject", "invalid --subject")
