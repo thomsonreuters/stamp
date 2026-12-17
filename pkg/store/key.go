@@ -182,7 +182,7 @@ func VerifiedBundles(objects []Object) ([][]byte, int) {
 	byDigest := make(map[string][]byte, len(objects))
 	for _, obj := range objects {
 		digest, ok := digestFromName(obj.Name)
-		if !ok || BundleDigest(obj.Data) != digest {
+		if !ok || len(obj.Data) == 0 || BundleDigest(obj.Data) != digest {
 			dropped++
 			continue
 		}
