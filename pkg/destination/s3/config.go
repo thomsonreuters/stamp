@@ -61,9 +61,11 @@ type Config struct {
 	MaxObjectSize int64
 
 	// Algorithms limits which subject digests are written, by digest name. Empty
-	// means every supported one. A writer whose IAM role may only write under
-	// gitCommit/ sets this to gitCommit, so the other digests on the same
-	// statement are not attempted.
+	// means every supported one, for every role: the destination does not guess
+	// what an IAM role may write, and an unset value is deliberately the
+	// permissive default. A writer whose role may only write under gitCommit/
+	// must set this to gitCommit, or the write of the other digests on the same
+	// statement is attempted, denied and fails the job.
 	Algorithms []string
 
 	// Timeout bounds one write, retries inside the store included.

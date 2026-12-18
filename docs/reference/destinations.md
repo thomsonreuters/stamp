@@ -324,6 +324,15 @@ commit. A role limited to `gitCommit/` that leaves `algorithms` unset would
 be denied on the `sha256/` write and fail that write; with
 `algorithms: [gitCommit]` that write is never attempted.
 
+Leaving `algorithms` unset means every digest the statement carries, and that
+is the default for every role, including a prefix-scoped one. The destination
+does not infer what a role may write. The consequence is a partial write: the
+digests are written in key order, so `gitCommit/` is stored before `sha256/` is
+refused, the denial is not retried, and the job fails with the first object
+already in the bucket. Running the job again, once the role or `algorithms` is
+fixed, completes it. Set `algorithms` wherever the writer's role is narrower
+than the statement.
+
 These policies are examples to adapt: replace the bucket name, and the prefix
 if you use one. They are not a complete security design.
 
