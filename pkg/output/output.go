@@ -28,6 +28,13 @@ import (
 type Output struct {
 	mu sync.RWMutex
 
+	// writeMu serializes every write to writer and errWriter. io.Writer
+	// implementations such as bytes.Buffer are not safe for concurrent use, and
+	// a message from one goroutine must not be cut in two by another's. It is
+	// separate from mu, and held only for the write itself, after the message
+	// has been formatted, so it never nests with mu.
+	writeMu sync.Mutex
+
 	// Configuration
 	quiet   bool
 	logOnly bool
@@ -53,7 +60,7 @@ func (o *Output) Info(message string, args ...any) {
 	if !o.shouldShowUserOutput() {
 		return
 	}
-	_, _ = fmt.Fprintf(o.writer, message+"\n", args...)
+	o.writef(o.writer, message+"\n", args...)
 }
 
 // Success prints a success message with green checkmark.
@@ -66,7 +73,7 @@ func (o *Output) Success(message string, args ...any) {
 		return
 	}
 	checkmark := o.colorize(ColorGreen, IconSuccess)
-	_, _ = fmt.Fprintf(o.writer, "%s %s\n", checkmark, fmt.Sprintf(message, args...))
+	o.writef(o.writer, "%s %s\n", checkmark, fmt.Sprintf(message, args...))
 }
 
 // Warning prints a warning message with yellow warning icon.
@@ -79,18 +86,18 @@ func (o *Output) Warning(message string, args ...any) {
 		return
 	}
 	warningIcon := o.colorize(ColorYellow, IconWarning)
-	_, _ = fmt.Fprintf(o.writer, "%s %s\n", warningIcon, fmt.Sprintf(message, args...))
+	o.writef(o.writer, "%s %s\n", warningIcon, fmt.Sprintf(message, args...))
 }
 
 // Error prints an error message with red X.
 // Note: Error messages are always shown regardless of quiet mode.
 func (o *Output) Error(message string, args ...any) {
 	if o.isJSONFormat() {
-		_ = json.NewEncoder(o.errWriter).Encode(JSONMessage{Type: MsgTypeError, Message: fmt.Sprintf(message, args...)})
+		_ = o.encode(o.errWriter, JSONMessage{Type: MsgTypeError, Message: fmt.Sprintf(message, args...)})
 		return
 	}
 	errorIcon := o.colorize(ColorRed, IconError)
-	_, _ = fmt.Fprintf(o.errWriter, "%s %s\n", errorIcon, fmt.Sprintf(message, args...))
+	o.writef(o.errWriter, "%s %s\n", errorIcon, fmt.Sprintf(message, args...))
 }
 
 // Progress prints a progress message with blue arrow.
@@ -103,7 +110,7 @@ func (o *Output) Progress(message string, args ...any) {
 		return
 	}
 	arrow := o.colorize(ColorBlue, IconProgress)
-	_, _ = fmt.Fprintf(o.writer, "%s %s\n", arrow, fmt.Sprintf(message, args...))
+	o.writef(o.writer, "%s %s\n", arrow, fmt.Sprintf(message, args...))
 }
 
 // Debug prints a debug message (only shown in debug mode).
@@ -125,7 +132,7 @@ func (o *Output) Debug(message string, args ...any) {
 	}
 
 	debugIcon := o.colorize(ColorYellow, IconDebug)
-	_, _ = fmt.Fprintf(o.writer, "%s [DEBUG] %s\n", debugIcon, fmt.Sprintf(message, args...))
+	o.writef(o.writer, "%s [DEBUG] %s\n", debugIcon, fmt.Sprintf(message, args...))
 }
 
 // Heading prints a formatted heading.
@@ -137,7 +144,7 @@ func (o *Output) Heading(text string) {
 	if !o.shouldShowUserOutput() {
 		return
 	}
-	_, _ = fmt.Fprintf(o.writer, "\n%s\n", o.Bold(text))
+	o.writef(o.writer, "\n%s\n", o.Bold(text))
 }
 
 // List prints a bulleted list item.
@@ -150,7 +157,7 @@ func (o *Output) List(text string, args ...any) {
 		return
 	}
 	bullet := o.colorize(ColorBlue, IconBullet)
-	_, _ = fmt.Fprintf(o.writer, "  %s %s\n", bullet, fmt.Sprintf(text, args...))
+	o.writef(o.writer, "  %s %s\n", bullet, fmt.Sprintf(text, args...))
 }
 
 // NewLine prints an empty line.
@@ -161,7 +168,7 @@ func (o *Output) NewLine() {
 	if !o.shouldShowUserOutput() {
 		return
 	}
-	_, _ = fmt.Fprintln(o.writer)
+	o.writef(o.writer, "\n")
 }
 
 // Bold formats text in bold (if colors are enabled).
@@ -326,15 +333,27 @@ func (o *Output) colorize(color ColorCode, text string) string {
 }
 
 func (o *Output) printJSON(data any) error {
-	encoder := json.NewEncoder(o.writer)
-	return encoder.Encode(data)
+	return o.encode(o.writer, data)
+}
+
+// writef formats and writes under the write lock.
+func (o *Output) writef(w io.Writer, format string, args ...any) {
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+// encode writes v as one JSON line under the write lock.
+func (o *Output) encode(w io.Writer, v any) error {
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+	return json.NewEncoder(w).Encode(v)
 }
 
 func (o *Output) writeDataWithFormat(v any, format string) error {
 	switch format {
 	case DataFormatJSON:
-		enc := json.NewEncoder(o.writer)
-		if err := enc.Encode(v); err != nil {
+		if err := o.encode(o.writer, v); err != nil {
 			return fmt.Errorf("%w: %w", ErrEncodeJSON, err)
 		}
 		return nil

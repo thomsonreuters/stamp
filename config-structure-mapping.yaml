@@ -158,9 +158,34 @@ commands:
     raw: false                                       # FetchRaw
 
   run:
-    spec: "workflow_name"                            # RunSpec
-    template: "/path/template"                       # RunTemplate
+    attestor: "git"                                  # RunAttestor
+    all: false                                       # RunAll
+    tags: "ci,security"                              # RunTags
+    include: "*-prod"                                # RunInclude
+    exclude: "experimental-*"                        # RunExclude
+    continue_on_error: false                         # RunContinueOnError
     set: ["key=value"]                               # RunSet
+    persist: false                                   # RunPersist
+    force: false                                     # RunForce
+    destination: "file|s3"                           # RunDestination (empty means file)
+    destination_set: ["bucket=my-bucket"]            # RunDestinationSet
+    template: "/path/template"                       # RunTemplate
+
+  store:
+    dir: "/path/to/store"                            # StoreDir (exclusive with bucket)
+    bucket: "my-attestations"                        # StoreBucket (exclusive with dir)
+    region: "us-east-1"                              # StoreRegion (needs bucket)
+    prefix: "team-1/prod"                            # StorePrefix
+    endpoint: "https://s3.example.org"               # StoreEndpoint (needs bucket)
+    path_style: false                                # StorePathStyle (needs bucket)
+    no_hard_links: false                             # StoreNoHardLinks (needs dir)
+    max_object_size: 0                               # StoreMaxObjectSize (0 takes the default)
+    max_objects: 0                                   # StoreMaxObjects (0 takes the default)
+    put:
+      algorithm: ["gitCommit"]                       # StorePutAlgorithm
+    get:
+      subject: ["gitCommit:<sha>"]                   # StoreGetSubject
+      output_dir: "/path/to/evidence"                # StoreGetOutputDir
 
   verify:
     public_key: "/path/to/public.key"                # VerifyPublicKey
@@ -185,6 +210,12 @@ workflows:
     rekor:                                          # Workflow.RekorConfig
       upload: true                                  # RekorConfig.Upload
       upload_target: "collection"                   # RekorConfig.UploadTarget
+    destinations:                                   # Workflow.Destinations array; replaces --persist's destination
+      - type: "s3"                                  # Destination.Type (a registered type: file, s3)
+        name: "bucket"                              # Destination.Name (optional; defaults to the type)
+        config:                                     # Destination.Config; see destination_types below
+          bucket: "my-attestations"
+          algorithms: ["gitCommit"]
     attestors:                                      # Workflow.Attestors array
       - id: "git-info"                              # Attestor.ID
         config:                                     # Attestor.Config (map[string]interface{})
@@ -306,67 +337,56 @@ destination_types:
         description: "Combine multiple attestations into single JSON array"
 
   s3:
-    description: "Upload attestations to AWS S3 or S3-compatible storage"
+    description: "Store signed attestation bundles in an S3 bucket, keyed by subject digest"
+    # Implemented in pkg/destination/s3. Objects are written to
+    # [<prefix>/]<algorithm>/<value>/<bundle-digest>.sigstore.json with a
+    # conditional write, so an existing object is never replaced. The key is
+    # derived from the subject digest: there is no key template. There are no
+    # credential settings; the default AWS credential chain is used. Individual
+    # attestations only: a collection is never written to s3.
     config_schema:
       bucket:
         type: "string"
         required: true
-        description: "S3 bucket name"
+        description: "Bucket to write attestations to"
+        examples: ["my-attestations"]
       region:
         type: "string"
         required: false
-        default: "us-east-1"
-        description: "AWS region"
+        description: "Region of the bucket; empty falls back to the AWS default chain"
+        examples: ["us-east-1"]
+      prefix:
+        type: "string"
+        required: false
+        default: ""
+        description: "Optional key prefix inside the bucket"
+        examples: ["attestations", "team-1/prod"]
       endpoint:
         type: "string"
         required: false
-        description: "Custom endpoint for S3-compatible services (MinIO, etc.)"
-        examples: ["https://minio.example.com", "https://s3.amazonaws.com"]
-      profile:
-        type: "string"
-        required: false
-        description: "AWS profile name (uses AWS credentials/config files)"
-      use_path_style:
+        description: "Endpoint override for S3-compatible stores such as MinIO"
+        examples: ["http://localhost:9000"]
+      path_style:
         type: "boolean"
         required: false
         default: false
-        description: "Use path-style URLs (required for MinIO)"
-      key_template:
-        type: "string"
+        description: "Use path-style addressing (needed by most S3-compatible stores)"
+      max_object_size:
+        type: "integer"
         required: false
-        default: "${attestor}/${date}/${id}.json"
-        description: "Template for S3 object keys"
-        examples: ["${attestor}/${date}/${id}.json", "${spec}/${timestamp}/${id}.json"]
-      content_type:
-        type: "string"
+        default: 5242880
+        description: "Largest bundle, in bytes, that will be written"
+      timeout:
+        type: "duration"
         required: false
-        default: "application/json"
-        description: "Content-Type header for uploaded objects"
-      storage_class:
-        type: "string"
+        default: "30s"
+        description: "Time limit for writing one attestation, including retries"
+        examples: ["30s", "1m"]
+      algorithms:
+        type: "[]string"
         required: false
-        default: "STANDARD"
-        description: "S3 storage class"
-        examples: ["STANDARD", "STANDARD_IA", "GLACIER", "DEEP_ARCHIVE"]
-      overwrite:
-        type: "boolean"
-        required: false
-        default: false
-        description: "Allow overwriting existing S3 objects"
-      encryption:
-        type: "string"
-        required: false
-        description: "Server-side encryption type"
-        examples: ["AES256", "aws:kms"]
-      kms_key_id:
-        type: "string"
-        required: false
-        description: "KMS key ID for encryption (required when encryption=aws:kms)"
-      tags:
-        type: "object"
-        required: false
-        description: "Object tags with template support"
-        examples: [{"Environment": "production", "Project": "${spec}"}]
+        description: "Write only these subject digest names (sha256, gitCommit, gitTree); empty writes every one the statement carries"
+        examples: [["gitCommit"], ["sha256"]]
 
   api:
     description: "Send attestations to HTTP API endpoints"

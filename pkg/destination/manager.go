@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -172,12 +173,7 @@ func (m *Manager) Write(ctx context.Context, attestation *Attestation, opts Writ
 		return nil, ErrNoDestinationsConfigured
 	}
 
-	// Calculate appropriate timeout for retries
-	timeout := opts.Timeout
-	if timeout == 0 {
-		timeout = m.calculateTimeout()
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, m.timeoutFor(destinations, opts))
 	defer cancel()
 
 	var result *ManagerWriteResult
@@ -204,11 +200,53 @@ func (m *Manager) Write(ctx context.Context, attestation *Attestation, opts Writ
 	return result, err
 }
 
-// calculateTimeout calculates an appropriate timeout based on retry policy.
-func (m *Manager) calculateTimeout() time.Duration {
-	perRequestTimeout := m.config.DefaultTimeout
+// WriteTimeout reports how long Write would allow for writing with opts: the
+// explicit opts.Timeout, or else the time sized from the retry policy and the
+// limits the selected destinations state for themselves.
+func (m *Manager) WriteTimeout(opts WriteOptions) time.Duration {
+	return m.timeoutFor(m.selectDestinations(opts.Destinations), opts)
+}
 
-	// Calculate total delay time for exponential backoff
+func (m *Manager) timeoutFor(destinations map[string]Destination, opts WriteOptions) time.Duration {
+	if opts.Timeout != 0 {
+		return opts.Timeout
+	}
+	return m.calculateTimeout(destinations, opts.Parallel)
+}
+
+// writeBuffer is the slack added to the time allowed for a write.
+const writeBuffer = 5 * time.Second
+
+// calculateTimeout sizes the time allowed for writing to the destinations,
+// retries included. Each destination needs its attempts at the longer of the
+// manager's per-attempt timeout and the limit the destination states for
+// itself (WriteTimeouter), plus the waits between attempts. Destinations
+// written one after the other add up; parallel ones overlap, so the slowest
+// decides.
+func (m *Manager) calculateTimeout(destinations map[string]Destination, parallel bool) time.Duration {
+	var total time.Duration
+	for _, dest := range destinations {
+		budget := m.destinationBudget(dest)
+		if parallel {
+			total = max(total, budget)
+		} else {
+			total += budget
+		}
+	}
+	if total == 0 { // no destinations given: size for one default destination
+		total = m.destinationBudget(nil)
+	}
+	return total + writeBuffer
+}
+
+// destinationBudget is the time one destination may need: every attempt at its
+// per-attempt limit, plus the waits between attempts (exponential backoff).
+func (m *Manager) destinationBudget(dest Destination) time.Duration {
+	perAttempt := m.config.DefaultTimeout
+	if timeouter, ok := dest.(WriteTimeouter); ok {
+		perAttempt = max(perAttempt, timeouter.WriteTimeout())
+	}
+
 	totalDelay := time.Duration(0)
 	delay := m.config.RetryPolicy.InitialDelay
 	for i := 1; i < m.config.RetryPolicy.MaxAttempts; i++ {
@@ -217,8 +255,7 @@ func (m *Manager) calculateTimeout() time.Duration {
 		delay = min(delay, m.config.RetryPolicy.MaxDelay)
 	}
 
-	// Total timeout = (attempts * per-request timeout) + total delays + buffer
-	return (time.Duration(m.config.RetryPolicy.MaxAttempts) * perRequestTimeout) + totalDelay + (5 * time.Second)
+	return time.Duration(m.config.RetryPolicy.MaxAttempts)*perAttempt + totalDelay
 }
 
 // selectDestinations returns the destinations to write to based on the options.
@@ -285,6 +322,7 @@ func (m *Manager) writeParallel(
 					"retryable", IsRetryable(err))
 			} else {
 				result.Successful[name] = writeResult
+				m.warnIfHintsDropped(ctx, name, dest, attestation, writeResult)
 				m.logger.DebugContext(ctx, "destination write succeeded",
 					"destination_name", name,
 					"destination_type", dest.Type(),
@@ -352,6 +390,7 @@ func (m *Manager) writeSequential(
 			}
 		} else {
 			result.Successful[name] = writeResult
+			m.warnIfHintsDropped(ctx, name, dest, attestation, writeResult)
 			m.logger.DebugContext(ctx, "destination write succeeded",
 				"destination_name", name,
 				"destination_type", dest.Type(),
@@ -403,6 +442,19 @@ func (m *Manager) evaluateResults(result *ManagerWriteResult, policy FailurePoli
 	}
 }
 
+// warnIfHintsDropped says so when a destination stored the attestation but not
+// everything that came with it. The write succeeded, so this is only a warning.
+func (m *Manager) warnIfHintsDropped(ctx context.Context, name string, dest Destination, attestation *Attestation, result *WriteResult) {
+	if result == nil || result.Metadata[MetadataHintsDropped] == "" {
+		return
+	}
+	m.logger.WarnContext(ctx, "destination stored the attestation without some of its hints",
+		"destination_name", name,
+		"destination_type", dest.Type(),
+		"attestation_id", attestation.ID,
+		"hints_dropped", result.Metadata[MetadataHintsDropped])
+}
+
 // writeWithRetry attempts to write with exponential backoff retry.
 func (m *Manager) writeWithRetry(ctx context.Context, dest Destination, attestation *Attestation) (*WriteResult, error) {
 	var lastErr error
@@ -445,6 +497,23 @@ func (m *Manager) writeWithRetry(ctx context.Context, dest Destination, attestat
 	}
 
 	return nil, fmt.Errorf("failed after %d attempts: %w", m.config.RetryPolicy.MaxAttempts, lastErr)
+}
+
+// CollectionDestinations returns the sorted names of the destinations that
+// store collection attestations. Pass them as WriteOptions.Destinations to
+// write a collection only where it is accepted.
+func (m *Manager) CollectionDestinations() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	names := make([]string, 0, len(m.destinations))
+	for name, dest := range m.destinations {
+		if SupportsCollections(dest) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // HealthCheck verifies all destinations are healthy.

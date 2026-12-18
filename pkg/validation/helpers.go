@@ -76,17 +76,23 @@ func ValidateCommandConstraints(cmd *cobra.Command, cfg config.ConfigurationIfac
 // isGroupApplicable reports whether the group was applied to this command.
 // Match on ConfigPath (not flag name) because names like --overwrite collide
 // across groups.
+//
+// Groups are applied whole, so every flag of the group must be registered. One
+// flag is not enough: commands that share a setting, such as --timeout, register
+// the same config path from different groups, and a single match would pull the
+// other group's constraints, say TLS for a saved store endpoint, onto a command
+// that has nothing to do with it.
 func isGroupApplicable(cmd *cobra.Command, group plugincobra.FlagGroup) bool {
 	for name, def := range group {
 		f := cmd.Flag(name)
 		if f == nil {
-			continue
+			return false
 		}
-		if paths := f.Annotations[plugincobra.AnnotationConfigPath]; len(paths) > 0 && paths[0] == def.ConfigPath {
-			return true
+		if paths := f.Annotations[plugincobra.AnnotationConfigPath]; len(paths) == 0 || paths[0] != def.ConfigPath {
+			return false
 		}
 	}
-	return false
+	return len(group) > 0
 }
 
 // ValidateConstraints validates flag constraints within a flag group.

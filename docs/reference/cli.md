@@ -49,8 +49,9 @@ workflow mode (one or many workflows defined in the configuration file).
   are signed.
 - Rekor flag groups (`--rekor`, `--rekor-url`, `--rekor-upload`) control
   transparency-log upload.
-- Output flags (`--output-mode`, `--persist`, `--template`, `--force`)
-  control how attestations leave the process.
+- Output flags (`--output-mode`, `--persist`, `--destination`,
+  `--destination-set`, `--template`, `--force`) control how attestations
+  leave the process.
 - For workflow mode, the config file's `workflows:` section is the source of
   attestor definitions and per-workflow Rekor settings.
 - `--set key=value` (repeatable) overrides values inside the selected
@@ -62,8 +63,10 @@ workflow mode (one or many workflows defined in the configuration file).
 - Attestation JSON (in-toto Statement wrapped in a DSSE Envelope) on stdout
   by default, one document per attestation in `individual` mode, or one
   collection envelope in `collection` mode.
-- When `--persist` is set, attestations are also written to files using the
-  path template (see the path-template how-to for variable syntax).
+- When `--persist` is set, attestations are also written to a destination: a
+  file by default, using the path template, or the type named by
+  `--destination` such as `s3`. Workflow mode persists through the workflow's
+  `destinations:` list instead. See [Destinations](destinations.md).
 - Logs on stderr (suppressed by `--quiet`, redirected by `--log-file`).
 - When Rekor upload is enabled, an entry is created on the configured Rekor
   server; the UUID and log index are logged.
@@ -75,11 +78,19 @@ workflow mode (one or many workflows defined in the configuration file).
 - `--set` requires `--attestor` and is mutually exclusive with the workflow
   selectors. Per-attestor overrides only make sense for a single attestor
   invocation; workflow configurations carry their own per-attestor blocks.
-- `--persist`, `--force`, and `--template` require `--attestor`. File
-  persistence in workflow mode is not currently exposed via configuration;
-  this is tracked as planned work.
-- `--force` additionally requires `--persist`.
-- `--template` additionally requires `--persist`.
+- `--persist` requires `--attestor`. In workflow mode, persistence comes from
+  the workflow's `destinations:` list in the configuration file, which needs no
+  `--persist` (see [Destinations](destinations.md#in-a-workflow)).
+- `--force`, `--template`, and `--destination` additionally require
+  `--persist`, and `--destination-set` requires `--destination`.
+- `--template` and `--force` configure the file destination. With another
+  `--destination` they are an error, and so is `--destination-set` with the
+  file destination.
+- `--persist=false` together with `--destination`, `--destination-set`,
+  `--template`, or `--force` is an error: nothing would be written. The flag
+  constraints only check that `--persist` was given, so this is refused when
+  the destination is built, before any attestor runs.
+- Repeating a `--destination-set` key with different values is an error.
 - Signing token flags (`--oidc-token`, `--oidc-token-file`, `--spire`,
   `--github`, `--socket`) are mutually exclusive with one another. Pick one
   source for the OIDC token.
@@ -95,6 +106,13 @@ workflow mode (one or many workflows defined in the configuration file).
 # Single attestor with key-based signing, written to a file
 stamp run --attestor git --signer key --private-key ./signing.key \
   --persist --template './attestations/${attestor}.json'
+
+# Single attestor, written to an S3 bucket under gitCommit/ only. S3 uses the
+# default AWS credential chain; there are no credential flags.
+stamp run --attestor git --signer key --private-key ./signing.key \
+  --persist --destination s3 \
+  --destination-set bucket=my-attestations \
+  --destination-set algorithms=gitCommit
 
 # All workflows defined in the config file, fail-fast across workflows
 stamp run --all
@@ -289,6 +307,215 @@ stamp fetch --file attestation.json
 # Look up by log index, save raw API response
 stamp fetch --log-index 12345 --raw --output entry.json
 ```
+
+## `store`
+
+### Synopsis
+
+```text
+stamp store put <bundle-file>... [flags]
+stamp store get --subject <algorithm>:<value> [flags]
+```
+
+### Purpose
+
+Keep signed attestation bundles in a store and find them again by the digest
+of the subject they describe. A store is a directory (`--dir`) or an S3
+bucket (`--bucket`). Both use one layout, so a synced directory and the bucket
+are interchangeable:
+
+```text
+[<prefix>/]<algorithm>/<value>/<bundle-digest>.sigstore.json
+```
+
+`<algorithm>` is `sha256`, `gitCommit`, or `gitTree`; `<value>` is lowercase
+hex; `<bundle-digest>` is the SHA-256 of the stored bytes. See the
+[S3 destination](destinations.md#s3-destination) for how the same layout is
+written during `stamp run`.
+
+A store is not a trust anchor. Bundles are kept exactly as signed, and
+whoever reads one back verifies it with `stamp verify`. `put` does not verify
+signatures, and `get` only checks that a bundle's bytes match the digest in
+its name.
+
+S3 uses the default AWS credential chain (environment, shared config, web
+identity, instance roles). There are no credential flags. For a step-by-step
+guide, see [Store attestations in S3](../how-to/cli/store-attestations-in-s3.md).
+
+### Store flags
+
+Both subcommands take these flags. Exactly one of `--dir` and `--bucket` is
+needed.
+
+| Flag                        | Default   | Meaning                                                                                                                                                                 |
+| --------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--dir <path>`              |           | Use a filesystem store rooted at this directory. The directory may be a link; nothing below it may be, and a symbolic link there is refused. Exclusive with `--bucket`. |
+| `--bucket <name>`           |           | Use an S3 store in this bucket. Exclusive with `--dir`.                                                                                                                 |
+| `--region <region>`         | AWS chain | Region of the bucket. Requires `--bucket`.                                                                                                                              |
+| `--prefix <prefix>`         | empty     | Key prefix inside the store, for sharing one bucket or directory.                                                                                                       |
+| `--endpoint <url>`          | AWS       | Endpoint override for S3-compatible stores such as MinIO. Requires `--bucket`; plain `http://` also needs `--insecure`.                                                 |
+| `--path-style`              | `false`   | Path-style S3 addressing, which most S3-compatible stores need. Requires `--bucket`.                                                                                    |
+| `--no-hard-links`           | `false`   | For a filesystem that cannot hard-link (some network and FUSE mounts, FAT): create objects directly. A crash mid-write can leave a truncated object. Requires `--dir`.  |
+| `--max-object-size <bytes>` | 5 MiB     | Largest bundle to read or write. `0` takes the default.                                                                                                                 |
+| `--max-objects <n>`         | 1000      | Most bundles one digest may hold before a lookup fails. `0` takes the default.                                                                                          |
+| `--timeout <duration>`      | `30s`     | Time limit for one S3 lookup or write, retries included. The same setting as `settings.timeout`.                                                                        |
+
+The constraints are checked before anything is read or written: `--dir` and
+`--bucket` are exclusive, `--region`, `--endpoint`, and `--path-style` need
+`--bucket`, and `--no-hard-links` needs `--dir`. A flag for the wrong kind of
+store is an error, not ignored.
+
+### `store put`
+
+#### Inputs
+
+- One or more bundle files (`.sigstore.json`). Pass `-` to read one bundle
+  from standard input.
+- `--algorithm <name>` (repeatable, or comma-separated) writes only under the
+  named digest names. Use it so a writer never attempts a prefix its
+  permissions do not cover. The names are `sha256`, `gitCommit`, and
+  `gitTree`.
+
+Each bundle must hold an in-toto statement in a DSSE envelope. It is stored
+exactly as given, under every usable subject digest of the statement: a bundle
+about a commit and an image is found under either. Digest names that are not
+keys, such as `sha1`, are skipped. A bundle with no usable digest, or one
+larger than `--max-object-size`, is refused and nothing is written for it.
+The predicate type is stored as a `predicate-type` hint on S3 objects.
+
+#### Outputs
+
+- A line per object (`stored` or `already stored`) and a summary, on stdout.
+- The result as JSON on stdout. Use `--quiet` to print only the JSON:
+
+```json
+{
+  "bundles": [
+    {
+      "source": "bundle.sigstore.json",
+      "bundle_digest": "e6f9f787a4c9d60f797debf5af810d0b5965026d95e50aefac49ecbbd2c90841",
+      "predicate_type": "https://github.com/thomsonreuters/stamp/file/v1",
+      "objects": [
+        {
+          "subject": "sha256:ff8a85b7cd27125cbfc7070128e258081df1192f92ee059b222b80883b8116ec",
+          "location": "s3://my-attestations/sha256/ff8a85b7.../e6f9f787....sigstore.json",
+          "id": "9b2cf535f27731c974343645a3985328",
+          "existed": false
+        }
+      ]
+    }
+  ]
+}
+```
+
+Digests and locations are shortened in this example. `existed` is true when
+the object was already stored. Writing the same bundle again changes nothing
+and is not an error.
+
+#### Flag interactions
+
+- Bundles are stored one after another, stopping at the first failure. Every
+  write is idempotent, so run the command again to repair a partial write.
+- `-` can be given only once.
+
+#### Examples
+
+```sh
+# A directory store
+stamp store put --dir ./store bundle.sigstore.json
+
+# S3, using the credentials the AWS chain finds
+stamp store put --bucket my-attestations --region us-east-1 bundle.sigstore.json
+
+# Write only under gitCommit/, for a role that may write nothing else
+stamp store put --bucket my-attestations --algorithm gitCommit bundle.sigstore.json
+
+# From a pipeline: sign, then store
+stamp run --attestor file --set paths=app.bin --signer key --private-key ./signing.key --quiet |
+  stamp store put --dir ./store -
+
+# An S3-compatible store such as MinIO
+stamp store put --bucket attestations --endpoint http://localhost:9000 \
+  --path-style --insecure bundle.sigstore.json
+```
+
+### `store get`
+
+#### Inputs
+
+- `--subject, -s <algorithm>:<value>` (required, repeatable): the digest to
+  look up, for example `gitCommit:<sha>`. The value is lowercase hex; an
+  uppercase value is accepted and lowercased. Repeating a subject looks it up
+  once.
+- `--output-dir, -o <dir>` writes each bundle to
+  `<dir>/<bundle-digest>.sigstore.json`, byte for byte.
+
+#### Outputs
+
+- The result as JSON on stdout, one entry per subject in the order given. By
+  default each bundle is inline. With `--output-dir` each entry names its
+  `file` instead. Use `--quiet` to print only the JSON:
+
+```json
+{
+  "subjects": [
+    {
+      "subject": "gitCommit:4b7d0e1f2a3c5d6e7f8091a2b3c4d5e6f708192a",
+      "bundles": [
+        {
+          "bundle_digest": "e6f9f787a4c9d60f797debf5af810d0b5965026d95e50aefac49ecbbd2c90841",
+          "predicate_type": "https://github.com/thomsonreuters/stamp/git/v1",
+          "bundle": { "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json" }
+        }
+      ]
+    }
+  ]
+}
+```
+
+The `bundle` object is the whole Sigstore bundle; it is shortened here.
+
+- A subject with nothing stored under it has an empty `bundles` list and a
+  warning. That is not an error and exits 0.
+- A stored object that matches its name but is not valid JSON is listed with
+  an `error` and no inline bundle; `--output-dir` retrieves it unchanged.
+- A warning counts stored objects whose bytes did not match the digest in
+  their name. They are ignored: something unexpected is stored there.
+
+JSON output does not keep a bundle's original whitespace. Use `--output-dir`
+for the exact bytes, which is what to verify.
+
+#### Flag interactions
+
+- A lookup that cannot be answered completely is an error and returns
+  nothing, because a partial answer could hide real evidence. That covers any
+  S3 failure, and a digest holding more than `--max-objects` bundles or one
+  larger than `--max-object-size`.
+- `--output-dir` never overwrites. A file with the same name and the same
+  bytes is left alone; one with different bytes is an error.
+
+#### Examples
+
+```sh
+# Everything stored for a commit, from a directory store
+stamp store get --dir ./store --subject gitCommit:4b7d0e1f2a3c5d6e7f8091a2b3c4d5e6f708192a
+
+# From S3, written to files, then verified
+stamp store get --bucket my-attestations --output-dir ./evidence \
+  --subject gitCommit:4b7d0e1f2a3c5d6e7f8091a2b3c4d5e6f708192a
+stamp verify ./evidence/<bundle-digest>.sigstore.json --public-key ./public.pem
+
+# An image digest and the commit it was built from
+stamp store get --dir ./store \
+  --subject sha256:a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8a3f8 \
+  --subject gitCommit:4b7d0e1f2a3c5d6e7f8091a2b3c4d5e6f708192a
+```
+
+#### Exit codes
+
+Invalid flags, arguments, or subjects exit with `ExitValidationError` (3),
+before any store is touched. A failure while reading or writing the store
+exits with `ExitGeneralError` (1). See "Exit codes" below.
 
 ## `generate-key`
 
