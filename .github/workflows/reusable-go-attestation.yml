@@ -83,6 +83,22 @@ jobs:
       subject-digest: ${{ steps.generate.outputs.subject-digest }}
       rekor-log-index: ${{ steps.generate.outputs.rekor-log-index }}
     steps:
+      - name: Check signing key trust boundary
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          set -euo pipefail
+          if [ -n "${SIGNING_KEY}" ]; then
+            if [ "${REF_TYPE}" != "branch" ] || [ "${REF_PROTECTED}" != "true" ] ||
+               { [ "${EVENT_NAME}" != "push" ] && [ "${EVENT_NAME}" != "workflow_dispatch" ]; }; then
+              echo "::error::key-based signing requires a push or workflow_dispatch on a protected branch"
+              exit 1
+            fi
+          fi
+
       - name: Checkout calling repository
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:

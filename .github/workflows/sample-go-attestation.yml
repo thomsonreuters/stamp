@@ -19,6 +19,7 @@ on:
   push:
     branches:
       - main
+      - feature/96110_gobuilder_slsa
     paths:
       - .github/workflows/reusable-go-attestation.yml
       - .github/workflows/sample-go-attestation.yml

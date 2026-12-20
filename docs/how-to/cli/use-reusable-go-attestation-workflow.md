@@ -82,6 +82,13 @@ Pass them explicitly:
 The workflow writes each key file with mode 600 under `${RUNNER_TEMP}` and
 shreds it in a final step that runs even when the build fails.
 
+Key-based signing only runs for a `push` or `workflow_dispatch` on a protected
+branch. The build executes code and flags from the calling repository while the
+key files are on the runner, so the workflow stops before checkout when
+`SIGNING_KEY` is set and the run comes from a tag, a pull request or an
+unprotected branch. Keyless signing has no such restriction. Turn on branch
+protection for the branch you sign from.
+
 ## Outputs
 
 | Name              | Description                                                             |
@@ -182,7 +189,10 @@ above.
   as the archive, so it detects a corrupted or partial download but does not
   prove who built the release.
 - **Key-based signing.** Whoever can read `SIGNING_KEY` can sign as you. Keys
-  are not rotated or revoked by this workflow.
+  are not rotated or revoked by this workflow. Because the build runs caller
+  code next to the key, the workflow only signs with a key on a `push` or
+  `workflow_dispatch` from a protected branch. That makes the branch's review
+  and protection rules the trust boundary for the key.
 
 ## Limitations
 
