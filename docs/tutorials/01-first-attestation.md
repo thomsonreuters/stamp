@@ -88,7 +88,8 @@ jq -r '.payload' "$ATTESTATION" | base64 -d | jq '.'
     {
       "name": "git+https://github.com/your-org/your-repo@a1b2c3d4e5f6...",
       "digest": {
-        "sha1": "a1b2c3d4e5f6..."
+        "sha1": "a1b2c3d4e5f6...",
+        "gitCommit": "a1b2c3d4e5f6..."
       }
     }
   ],

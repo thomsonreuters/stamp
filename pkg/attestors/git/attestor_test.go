@@ -303,6 +303,7 @@ func TestSubjects(t *testing.T) {
 	assert.Equal(t, "git+https://github.com/test/repo@abc123def456", subject.Name)
 	assert.Contains(t, subject.Digest, "sha1")
 	assert.Equal(t, "abc123def456", subject.Digest["sha1"])
+	assert.Equal(t, "abc123def456", subject.Digest["gitCommit"])
 	assert.Contains(t, subject.Digest, "sha256")
 	assert.Equal(t, "sha256hash", subject.Digest["sha256"])
 	assert.Contains(t, subject.Digest, "sha512")

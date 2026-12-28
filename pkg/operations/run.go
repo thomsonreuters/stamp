@@ -150,9 +150,13 @@ func (o *RunOp) executeWorkflowsSequential(ctx context.Context, workflowNames []
 			if failFast {
 				aggregated.Metrics.Finalize()
 				o.result = aggregated
-				return pkgerrors.NewWithContext("run", "multi_workflow_execution",
-					"workflow execution stopped due to failure (fail-fast mode)")
+				// Keep the cause: a workflow can fail before any attestor runs, and
+				// without it the user is told only that something failed.
+				return pkgerrors.WrapWithContext(err, "run", "multi_workflow_execution",
+					fmt.Sprintf("workflow %q failed, stopping (fail-fast mode)", workflowName))
 			}
+
+			o.output.Error("Workflow %s failed: %v", workflowName, err)
 		} else {
 			succeededWorkflows++
 			o.output.Success("Workflow %s: all %d attestors succeeded",

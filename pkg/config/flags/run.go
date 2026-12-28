@@ -91,7 +91,7 @@ var RunFlags = plugincobra.FlagGroup{
 		ConfigPath: RunPersist,
 		Type:       plugincobra.BoolFlag,
 		Default:    false,
-		Help:       "Write attestations to file in addition to stdout (requires --attestor)",
+		Help:       "Write attestations to a destination in addition to stdout; a file unless --destination says otherwise (requires --attestor)",
 		Constraints: &plugincobra.FlagConstraints{
 			Requires: []string{"attestor"},
 		},
@@ -101,9 +101,29 @@ var RunFlags = plugincobra.FlagGroup{
 		ConfigPath: RunForce,
 		Type:       plugincobra.BoolFlag,
 		Default:    false,
-		Help:       "Overwrite existing files when using --persist",
+		Help:       "Overwrite existing files when using --persist with the file destination",
 		Constraints: &plugincobra.FlagConstraints{
 			Requires: []string{"persist"},
+		},
+	},
+	"destination": {
+		Name:       "destination",
+		ConfigPath: RunDestination,
+		Type:       plugincobra.StringFlag,
+		Default:    "",
+		Help:       "Destination type for --persist, such as 'file' (the default) or 's3'",
+		Constraints: &plugincobra.FlagConstraints{
+			Requires: []string{"persist"},
+		},
+	},
+	"destination-set": {
+		Name:       "destination-set",
+		ConfigPath: RunDestinationSet,
+		Type:       plugincobra.StringArrayFlag,
+		Default:    []string{},
+		Help:       "Set destination values (key=value), e.g. --destination s3 --destination-set bucket=my-bucket",
+		Constraints: &plugincobra.FlagConstraints{
+			Requires: []string{"destination"},
 		},
 	},
 	"template": {
@@ -111,7 +131,7 @@ var RunFlags = plugincobra.FlagGroup{
 		ConfigPath: RunTemplate,
 		Type:       plugincobra.StringFlag,
 		Default:    "",
-		Help:       "File path template for --persist flag (e.g., './attestations/${attestor}/${id}.json')",
+		Help:       "File path template for --persist with the file destination (e.g., './attestations/${attestor}/${id}.json')",
 		Constraints: &plugincobra.FlagConstraints{
 			Requires: []string{"persist"},
 		},

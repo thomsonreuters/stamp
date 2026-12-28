@@ -401,12 +401,93 @@ fetch_flags:
     used_by: [fetch]
 
 # Run command flags
+# Kept in step with pkg/config/flags/run.go by TestRunFlagsMatchTheMappingFiles.
 run_flags:
-  spec:
-    flag: --spec
-    config_path: commands.run.workflow
+  attestor:
+    flag: --attestor, -a
+    config_path: commands.run.attestor
     type: string
     default: ""
+    mutually_exclusive: [all, tags, include, exclude]
+    used_by: [run]
+
+  all:
+    flag: --all
+    config_path: commands.run.all
+    type: boolean
+    default: false
+    used_by: [run]
+
+  tags:
+    flag: --tags
+    config_path: commands.run.tags
+    type: string
+    default: ""
+    mutually_exclusive: [attestor]
+    used_by: [run]
+
+  include:
+    flag: --include
+    config_path: commands.run.include
+    type: string
+    default: ""
+    mutually_exclusive: [attestor]
+    used_by: [run]
+
+  exclude:
+    flag: --exclude
+    config_path: commands.run.exclude
+    type: string
+    default: ""
+    mutually_exclusive: [attestor]
+    used_by: [run]
+
+  continue-on-error:
+    flag: --continue-on-error
+    config_path: commands.run.continue_on_error
+    type: boolean
+    default: false
+    used_by: [run]
+
+  set:
+    flag: --set
+    config_path: commands.run.set
+    type: string_array
+    default: []
+    requires: [attestor]
+    mutually_exclusive: [all, tags, include, exclude]
+    used_by: [run]
+
+  persist:
+    flag: --persist
+    config_path: commands.run.persist
+    type: boolean
+    default: false
+    requires: [attestor]
+    used_by: [run]
+
+  force:
+    flag: --force
+    config_path: commands.run.force
+    type: boolean
+    default: false
+    requires: [persist]
+    used_by: [run]
+
+  destination:
+    flag: --destination
+    config_path: commands.run.destination
+    type: string
+    default: ""          # empty means file
+    requires: [persist]
+    used_by: [run]
+
+  destination-set:
+    flag: --destination-set
+    config_path: commands.run.destination_set
+    type: string_array
+    default: []
+    requires: [destination]
     used_by: [run]
 
   template:
@@ -414,14 +495,116 @@ run_flags:
     config_path: commands.run.template
     type: string
     default: ""
+    requires: [persist]
     used_by: [run]
 
-  set:
-    flag: --set
-    config_path: commands.run.set
+# Store command flags, shared by `stamp store put` and `stamp store get`.
+# Kept in step with pkg/config/flags/store.go by TestFlagsMatchTheMappingFiles.
+store_location_flags:
+  dir:
+    flag: --dir
+    config_path: commands.store.dir
+    type: string
+    default: ""
+    mutually_exclusive: [bucket]
+    used_by: [store put, store get]
+
+  bucket:
+    flag: --bucket
+    config_path: commands.store.bucket
+    type: string
+    default: ""
+    mutually_exclusive: [dir]
+    used_by: [store put, store get]
+
+  region:
+    flag: --region
+    config_path: commands.store.region
+    type: string
+    default: ""
+    requires: [bucket]
+    used_by: [store put, store get]
+
+  prefix:
+    flag: --prefix
+    config_path: commands.store.prefix
+    type: string
+    default: ""
+    used_by: [store put, store get]
+
+  endpoint:
+    flag: --endpoint
+    config_path: commands.store.endpoint
+    type: string
+    default: ""
+    requires: [bucket]
+    used_by: [store put, store get]
+
+  path-style:
+    flag: --path-style
+    config_path: commands.store.path_style
+    type: boolean
+    default: false
+    requires: [bucket]
+    used_by: [store put, store get]
+
+  no-hard-links:
+    flag: --no-hard-links
+    config_path: commands.store.no_hard_links
+    type: boolean
+    default: false
+    requires: [dir]
+    used_by: [store put, store get]
+
+  max-object-size:
+    flag: --max-object-size
+    config_path: commands.store.max_object_size
+    type: integer
+    default: 0
+    used_by: [store put, store get]
+
+  max-objects:
+    flag: --max-objects
+    config_path: commands.store.max_objects
+    type: integer
+    default: 0
+    used_by: [store put, store get]
+
+# --timeout of the store commands. It is the settings.timeout that `stamp run`
+# registers too, so it is a group of its own, without constraints.
+store_timeout_flags:
+  timeout:
+    flag: --timeout
+    config_path: settings.timeout
+    type: duration
+    default: 30s
+    used_by: [store put, store get]
+
+# Flags of `stamp store put`
+store_put_flags:
+  algorithm:
+    flag: --algorithm
+    config_path: commands.store.put.algorithm
     type: string_slice
     default: []
-    used_by: [run]
+    used_by: [store put]
+
+# Flags of `stamp store get`
+store_get_flags:
+  subject:
+    flag: --subject, -s
+    config_path: commands.store.get.subject
+    type: string_array
+    default: []
+    required: true
+    used_by: [store get]
+
+  output-dir:
+    flag: --output-dir, -o
+    config_path: commands.store.get.output_dir
+    type: string
+    default: ""
+    used_by: [store get]
 
 # Verify command flags
 verify_flags:
@@ -615,9 +798,32 @@ configuration_structure:
       - commands.fetch.raw
 
     run:
-      - commands.run.workflow
-      - commands.run.template
+      - commands.run.attestor
+      - commands.run.all
+      - commands.run.tags
+      - commands.run.include
+      - commands.run.exclude
+      - commands.run.continue_on_error
       - commands.run.set
+      - commands.run.persist
+      - commands.run.force
+      - commands.run.destination
+      - commands.run.destination_set
+      - commands.run.template
+
+    store:
+      - commands.store.dir
+      - commands.store.bucket
+      - commands.store.region
+      - commands.store.prefix
+      - commands.store.endpoint
+      - commands.store.path_style
+      - commands.store.no_hard_links
+      - commands.store.max_object_size
+      - commands.store.max_objects
+      - commands.store.put.algorithm
+      - commands.store.get.subject
+      - commands.store.get.output_dir
 
     verify:
       - commands.verify.public_key

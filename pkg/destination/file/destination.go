@@ -101,9 +101,11 @@ func (d *Destination) Description() string {
 
 // ValidateConfig validates the destination configuration.
 func (d *Destination) ValidateConfig(config map[string]any) error {
-	cfg := configFromMap(config)
-
-	if err := cfg.Validate(); err != nil {
+	cfg, err := configFromMap(config)
+	if err == nil {
+		err = cfg.Validate()
+	}
+	if err != nil {
 		return destination.ErrConfigurationInvalid("validation", err)
 	}
 
@@ -112,14 +114,16 @@ func (d *Destination) ValidateConfig(config map[string]any) error {
 
 // Configure applies the configuration to the destination.
 func (d *Destination) Configure(config map[string]any) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	cfg := configFromMap(config)
-
-	if err := cfg.Validate(); err != nil {
+	cfg, err := configFromMap(config)
+	if err == nil {
+		err = cfg.Validate()
+	}
+	if err != nil {
 		return fmt.Errorf("invalid configuration: %w", err)
 	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
 
 	d.config = cfg
 	return nil

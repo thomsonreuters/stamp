@@ -175,7 +175,7 @@ The statement that wraps it:
   "_type": "https://in-toto.io/Statement/v1",
   "subject": [
     { "name": "git+ssh://example.com/repo.git",
-      "digest": { "sha1": "abc123def456…" } }
+      "digest": { "sha1": "abc123def456…", "gitCommit": "abc123def456…" } }
   ],
   "predicateType": "https://github.com/thomsonreuters/stamp/git/v1",
   "predicate": { ... the predicate above ... }

@@ -32,6 +32,8 @@ package destination
 import (
 	"context"
 	"time"
+
+	"github.com/thomsonreuters/stamp/pkg/intoto"
 )
 
 // Destination represents an output backend for attestations.
@@ -117,6 +119,41 @@ type Destination interface {
 	SupportsAggregate() bool
 }
 
+// CollectionSupporter is implemented by destinations that can say whether they
+// store collection attestations. A destination that does not implement it is
+// assumed to store them. Destinations keyed by subject digest, such as s3,
+// store individual attestations only: a collection carries the union of its
+// members' subjects.
+type CollectionSupporter interface {
+	// SupportsCollections reports whether collection attestations can be written.
+	SupportsCollections() bool
+}
+
+// SupportsCollections reports whether d stores collection attestations.
+func SupportsCollections(d Destination) bool {
+	if supporter, ok := d.(CollectionSupporter); ok {
+		return supporter.SupportsCollections()
+	}
+	return true
+}
+
+// MetadataHintsDropped is the WriteResult.Metadata key a destination sets when
+// it could not keep some of the hints an attestation carried (for example a
+// predicate type too long for S3's object metadata). The value lists them. The
+// attestation itself was stored; the manager logs a warning.
+const MetadataHintsDropped = "hints_dropped"
+
+// WriteTimeouter is implemented by destinations that bound one Write call with
+// a limit of their own. The manager takes the limit into account when it sizes
+// the time it allows for a write: without it, a destination configured to wait
+// longer than the manager's default per attempt is cancelled by the manager
+// before its own limit is reached.
+type WriteTimeouter interface {
+	// WriteTimeout is the longest one Write call may take. Zero means no
+	// limit of its own.
+	WriteTimeout() time.Duration
+}
+
 // Attestation contains the data to be written to a destination.
 // This structure provides all the information a destination might need
 // for naming, tagging, or organizing the output. All fields are populated
@@ -137,6 +174,11 @@ type Attestation struct {
 	// Bundle holds the serialized sigstore Bundle v0.3. Destinations
 	// persist these bytes verbatim.
 	Bundle []byte
+
+	// Subjects are the in-toto statement subjects the bundle attests to.
+	// Destinations that key objects by subject digest (e.g. S3) use these;
+	// for collection attestations this is the union of the members' subjects.
+	Subjects []intoto.Subject
 
 	// Timestamp is when the attestation was generated
 	Timestamp time.Time

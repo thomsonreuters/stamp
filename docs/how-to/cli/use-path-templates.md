@@ -5,10 +5,16 @@ instead of a fixed filename.
 
 ## Prerequisites
 
-- `stamp run --persist --template '...'`.
+Path templates apply to the `file` destination. You set one in either of two
+places:
 
-Workflow YAML does not yet expose a destinations field, so the template
-flag is the only path-template surface today.
+- `stamp run --attestor <id> --persist --template '...'` for a single
+  attestor.
+- The `path` setting of a `file` entry in a workflow's `destinations:` list in
+  the configuration file, for workflow mode.
+
+The `s3` destination has no templates: its keys are derived from the subject
+digest. See [destinations](../../reference/destinations.md#s3-destination).
 
 ## Variables
 
@@ -53,12 +59,23 @@ stamp run --attestor git --persist \
   --template './attestations/${BUILD_ID:local}/${attestor}.json'
 ```
 
-In a workflow (where `${workflow}` resolves) you can scope by workflow name:
+In a workflow, `${workflow}` resolves, so you can scope by workflow name.
+`--persist` and `--template` are for a single attestor, so a workflow sets the
+path on a file destination in the configuration file instead:
 
-```bash
-stamp --config ./stamp.yaml run example-release --persist \
-  --template './attestations/${workflow}/${date}/${attestor}-${id}.json'
+```yaml
+workflows:
+  - name: example-release
+    destinations:
+      - type: file
+        config:
+          path: ./attestations/${workflow}/${date}/${attestor}-${id}.json
+    attestors:
+      - name: source
+        type: git
 ```
+
+Then run it with `stamp --config ./stamp.yaml run example-release`.
 
 ## Behaviour
 
@@ -66,7 +83,10 @@ stamp --config ./stamp.yaml run example-release --persist \
 - Writes are atomic: the file is written to a temporary path in the same
   directory and renamed into place.
 - If the target file already exists, the command fails. Pass `--force` to
-  replace.
+  replace, or set `overwrite: true` on a workflow's file destination.
+- A setting the file destination does not have, such as a misspelled `path`,
+  is an error and nothing is written. The default path is never used as a
+  silent fallback.
 - Per-attestation variables (`${id}`, `${sha256}`, `${attestor}`,
   `${predicate_type}`, `${short_predicate_type}`) cannot be used in
   aggregate-mode destination paths because no single value exists for the
@@ -74,6 +94,7 @@ stamp --config ./stamp.yaml run example-release --persist \
 
 ## See also
 
-- `../../reference/destinations.md`
+- [destinations reference](../../reference/destinations.md) — every file
+  destination setting, and the S3 destination.
 - [sign-with-local-key.md](sign-with-local-key.md)
 - [sign-keyless-with-fulcio.md](sign-keyless-with-fulcio.md)

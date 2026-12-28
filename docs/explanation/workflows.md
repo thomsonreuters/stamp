@@ -70,11 +70,23 @@ ship the binary. `continue` is the right choice for diagnostic or
 exploratory runs where you want as much signal as you can get.
 
 The destination subsystem has its own internal failure policies (`ignore`,
-`warn`, `fail-fast`, `quorum`) but those are not the same vocabulary as
-workflow failure policies and are not currently selectable from workflow
-configuration. Today the only destination wired through workflow execution
-is the file destination added by `--persist`, and any error writing it
-fails the run.
+`warn`, `fail-fast`, `quorum`), but those are not the same vocabulary as
+workflow failure policies and are not selectable from workflow configuration:
+the pipeline always writes with `fail-fast`.
+
+A workflow chooses where to write with its `destinations:` list (see
+[Destinations](../reference/destinations.md)). Without one, and without
+`--persist`, nothing is written through the destination subsystem.
+
+The workflow's own failure policy decides what a failed write means. With
+`fail-fast` the run fails. With `continue` the failure is logged at error
+level and the workflow still completes successfully, so the attestation was
+produced and signed but not persisted. Choose `fail-fast` when a missing
+stored attestation must stop the pipeline.
+
+Destinations are built and validated before any attestor runs, so a
+misconfigured one (an unknown type, a misspelled setting, a missing bucket)
+fails the run at once under either policy.
 
 ### Rekor upload target
 
