@@ -10,18 +10,19 @@ This reference focuses on what `--show-config` does not tell you: which subjects
 
 ## Index
 
-| ID                | Predicate URI                                                | What it attests                                                                                                                  |
-| ----------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `git`             | `https://github.com/thomsonreuters/stamp/git/v1`             | Source control state: commit, repository status, optional refs/remotes/tags/submodules                                           |
-| `file`            | `https://github.com/thomsonreuters/stamp/file/v1`            | File and directory hashes plus optional metadata for one or more paths                                                           |
-| `command`         | `https://github.com/thomsonreuters/stamp/command/v1`         | Execution of a command or script, including timing, exit status, output, and environment                                         |
-| `github-workflow` | `https://github.com/thomsonreuters/stamp/github-workflow/v1` | GitHub Actions workflow run context (workflow, runner, trigger, repository, optional OIDC)                                       |
-| `go-builder`      | `https://slsa.dev/provenance/v1`                             | SLSA v1 provenance for a Go binary built from a `.slsa-goreleaser.yml` specification                                             |
-| `jwt`             | `https://witness.dev/attestations/jwt/v0.1`                  | A JWT token's header, claims, and signature-verification result                                                                  |
-| `sbom`            | `https://github.com/thomsonreuters/stamp/sbom/v1`            | A CycloneDX or SPDX SBOM document, with optional schema validation                                                               |
-| `scan-result`     | `https://github.com/thomsonreuters/stamp/scan-result/v1`     | SAST or SCA security scan findings built from normalized input or supported native scanner output                                |
-| `ec2`             | `https://github.com/thomsonreuters/stamp/ec2/v1`             | AWS EC2 runtime environment metadata collected from IMDS                                                                         |
-| `pr-review`       | `https://attestations.thomsonreuters.com/pr-review/v1`       | Review evidence for a merged GitHub pull request, bound to the landed commit                                                     |
+| ID                  | Predicate URI                                                  | What it attests                                                                                                                  |
+| ------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `git`               | `https://github.com/thomsonreuters/stamp/git/v1`               | Source control state: commit, repository status, optional refs/remotes/tags/submodules                                           |
+| `file`              | `https://github.com/thomsonreuters/stamp/file/v1`              | File and directory hashes plus optional metadata for one or more paths                                                           |
+| `command`           | `https://github.com/thomsonreuters/stamp/command/v1`           | Execution of a command or script, including timing, exit status, output, and environment                                         |
+| `github-workflow`   | `https://github.com/thomsonreuters/stamp/github-workflow/v1`   | GitHub Actions workflow run context (workflow, runner, trigger, repository, optional OIDC)                                       |
+| `go-builder`        | `https://slsa.dev/provenance/v1`                               | SLSA v1 provenance for a Go binary built from a `.slsa-goreleaser.yml` specification                                             |
+| `jwt`               | `https://witness.dev/attestations/jwt/v0.1`                    | A JWT token's header, claims, and signature-verification result                                                                  |
+| `sbom`              | `https://github.com/thomsonreuters/stamp/sbom/v1`              | A CycloneDX or SPDX SBOM document, with optional schema validation                                                               |
+| `scan-result`       | `https://github.com/thomsonreuters/stamp/scan-result/v1`       | SAST or SCA security scan findings built from normalized input or supported native scanner output                                |
+| `ec2`               | `https://github.com/thomsonreuters/stamp/ec2/v1`               | AWS EC2 runtime environment metadata collected from IMDS                                                                         |
+| `pr-review`         | `https://attestations.thomsonreuters.com/pr-review/v1`         | Review evidence for a merged GitHub pull request, bound to the landed commit                                                     |
+| `source-provenance` | `https://attestations.thomsonreuters.com/source-provenance/v1` | Merge-pinned provenance bridge from a landed commit to reviewed and continuity parents                                           |
 
 ---
 
@@ -228,6 +229,53 @@ A single subject: the repository HTML URL with digest `gitCommit` set to the pul
 ### See also
 
 - Predicate shape: [predicates.md#pr-review](./predicates.md#pr-review)
+
+---
+
+## source-provenance
+
+### Purpose
+
+Builds a merge-pinned source-provenance statement for a merged GitHub pull
+request. Its subject is the landed commit; its reviewed-head parent comes from
+the authenticated PR `head.sha`, and integration landings also carry the
+landed commit's first parent as the continuity parent.
+
+### Predicate URI
+
+`https://attestations.thomsonreuters.com/source-provenance/v1`
+
+### Configuration
+
+- `repository`, `pull-request`, `landing-kind`, and `predecessor-statement`
+  are required.
+- `landing-kind` must be `promotion` or `integration`.
+- `predecessor-statement` is the path to one in-toto statement whose predicate
+  is `source-onboarding/v1` or `source-provenance/v1`. The caller must verify
+  its signature and signer before passing it to the attestor.
+- `api-url` and `token-env` use the same defaults and validation as `pr-review`.
+
+### Behavior and prerequisites
+
+- The attestor validates the predecessor predicate and requires its subject
+  repository and full branch ref to match the pull request's base branch.
+  Genesis `tier` and `requiredApprovals`, or the previous provenance
+  `claimedTier` and `claimedRequiredApprovals`, are copied forward. It does
+  not verify signatures.
+- GitHub App installation-token authentication is required. The attestor is
+  read-only and emits an unsigned statement; signing and publication belong
+  to the caller.
+- The pilot reads rulesets only. Classic branch-protection-only repositories
+  fail closed when control evidence is incomplete. Rule-suite 404 is recorded
+  as unavailable.
+- Identity landings fail closed to avoid a self-referencing reviewed-head
+  edge. Multi-commit rebase integrations are unsupported because their prior
+  base tip cannot be determined without traversing history.
+
+### See also
+
+- Predicate shape: [predicates.md#source-provenance](./predicates.md#source-provenance)
+- [Source-provenance contract](../policy-engine/source-provenance-contract.md)
 
 ---
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thomsonreuters/stamp/pkg/attestors/githubsource"
 	"github.com/thomsonreuters/stamp/pkg/clients/github"
 	prpredicate "github.com/thomsonreuters/stamp/pkg/predicates/pr-review/v1"
 )
@@ -290,7 +291,7 @@ func TestRefPatternMatches(t *testing.T) {
 		{pattern: "refs/heads/main", base: "dev", want: false},
 	}
 	for _, tt := range tests {
-		assert.Equal(t, tt.want, refPatternMatches(tt.pattern, tt.base, "main"), "%s vs %s", tt.pattern, tt.base)
+		assert.Equal(t, tt.want, githubsource.RefPatternMatches(tt.pattern, tt.base, "main"), "%s vs %s", tt.pattern, tt.base)
 	}
 }
 
@@ -318,17 +319,17 @@ func TestRulesetApplies(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := &fieldReader{}
-			assert.Equal(t, tt.want, rulesetApplies(r, tt.ruleset, "ruleset[1]", "main", "main"))
-			require.NoError(t, r.err)
+			applies, err := githubsource.RulesetApplies(tt.ruleset, "ruleset[1]", "main", "main")
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, applies)
 		})
 	}
 
 	t.Run("missing target fails", func(t *testing.T) {
-		r := &fieldReader{}
-		assert.False(t, rulesetApplies(r, github.Object{"enforcement": "active"}, "ruleset[1]", "main", "main"))
-		require.ErrorIs(t, r.err, ErrMissingField)
-		assert.Contains(t, r.err.Error(), "ruleset[1].target")
+		applies, err := githubsource.RulesetApplies(github.Object{"enforcement": "active"}, "ruleset[1]", "main", "main")
+		assert.False(t, applies)
+		require.ErrorIs(t, err, ErrMissingField)
+		assert.Contains(t, err.Error(), "ruleset[1].target")
 	})
 }
 

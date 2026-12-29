@@ -1,0 +1,40 @@
+[
+  {
+    "name": "merge",
+    "landingKind": "integration",
+    "headSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "landedSHA": "cccccccccccccccccccccccccccccccccccccccc",
+    "pullRequestNumber": 17,
+    "parents": [
+      "dddddddddddddddddddddddddddddddddddddddd",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "commitMessage": "",
+    "expectedStrategy": "merge"
+  },
+  {
+    "name": "squash",
+    "landingKind": "integration",
+    "headSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "landedSHA": "cccccccccccccccccccccccccccccccccccccccc",
+    "pullRequestNumber": 17,
+    "parents": [
+      "dddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "commitMessage": "Change (#17)",
+    "expectedStrategy": "squash"
+  },
+  {
+    "name": "identity rebase",
+    "landingKind": "integration",
+    "headSHA": "cccccccccccccccccccccccccccccccccccccccc",
+    "landedSHA": "cccccccccccccccccccccccccccccccccccccccc",
+    "pullRequestNumber": 17,
+    "parents": [
+      "dddddddddddddddddddddddddddddddddddddddd"
+    ],
+    "commitMessage": "",
+    "expectedStrategy": "rebase",
+    "expectedError": "identity-landing"
+  }
+]

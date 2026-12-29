@@ -15,11 +15,11 @@
 package prreview
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/thomsonreuters/stamp/pkg/attestors/githubsource"
 	"github.com/thomsonreuters/stamp/pkg/clients/github"
 	"github.com/thomsonreuters/stamp/pkg/intoto"
 	prpredicate "github.com/thomsonreuters/stamp/pkg/predicates/pr-review/v1"
@@ -196,7 +196,7 @@ func evaluation(ev *evidence) prpredicate.Evaluation {
 // reviews maps every review and orders them by (submitted_at, id), with missing submitted_at first.
 func (r *fieldReader) reviews(raw []github.Object) []prpredicate.Review {
 	reviews := make([]prpredicate.Review, 0, len(raw))
-	for i, review := range raw {
+	for i, review := range githubsource.SortReviews(raw) {
 		src := fmt.Sprintf("reviews[%d]", i)
 		reviews = append(reviews, prpredicate.Review{
 			ID:               r.integer(review, src, "id"),
@@ -208,8 +208,5 @@ func (r *fieldReader) reviews(raw []github.Object) []prpredicate.Review {
 			ReviewedRevision: prpredicate.Revision{GitCommit: r.str(review, src, "commit_id")},
 		})
 	}
-	slices.SortStableFunc(reviews, func(x, y prpredicate.Review) int {
-		return cmp.Or(cmp.Compare(x.SubmittedAt, y.SubmittedAt), cmp.Compare(x.ID, y.ID))
-	})
 	return reviews
 }

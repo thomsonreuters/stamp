@@ -15,19 +15,20 @@ The framework's registry maps attestors to predicate URIs, and a single predicat
 
 ## Index
 
-| Predicate URI                                                | Producing attestor(s) | One-line purpose                                       |
-| ------------------------------------------------------------ | --------------------- | ------------------------------------------------------ |
-| `https://slsa.dev/provenance/v1`                             | `go-builder`          | SLSA v1 build provenance                               |
-| `https://github.com/thomsonreuters/stamp/collection/v1`      | (pipeline output)     | Wraps a set of attestations from a single pipeline run |
-| `https://github.com/thomsonreuters/stamp/command/v1`         | `command`             | Evidence of a command or script execution              |
-| `https://github.com/thomsonreuters/stamp/ec2/v1`             | `ec2`                 | AWS EC2 instance runtime environment                   |
-| `https://github.com/thomsonreuters/stamp/file/v1`            | `file`                | File and directory hashes plus metadata                |
-| `https://github.com/thomsonreuters/stamp/git/v1`             | `git`                 | Git repository commit and working-tree state           |
-| `https://github.com/thomsonreuters/stamp/github-workflow/v1` | `github-workflow`     | GitHub Actions workflow run context                    |
-| `https://witness.dev/attestations/jwt/v0.1`                  | `jwt`                 | JWT header, claims, and verification result            |
-| `https://attestations.thomsonreuters.com/pr-review/v1`       | `pr-review`           | Review evidence for a merged GitHub pull request       |
-| `https://github.com/thomsonreuters/stamp/sbom/v1`            | `sbom`                | Wrapped CycloneDX or SPDX SBOM document                |
-| `https://github.com/thomsonreuters/stamp/scan-result/v1`     | `scan-result`         | Normalized SAST or SCA security scan findings          |
+| Predicate URI                                                  | Producing attestor(s) | One-line purpose                                                                |
+| -------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------- |
+| `https://slsa.dev/provenance/v1`                               | `go-builder`          | SLSA v1 build provenance                                                        |
+| `https://github.com/thomsonreuters/stamp/collection/v1`        | (pipeline output)     | Wraps a set of attestations from a single pipeline run                          |
+| `https://github.com/thomsonreuters/stamp/command/v1`           | `command`             | Evidence of a command or script execution                                       |
+| `https://github.com/thomsonreuters/stamp/ec2/v1`               | `ec2`                 | AWS EC2 instance runtime environment                                            |
+| `https://github.com/thomsonreuters/stamp/file/v1`              | `file`                | File and directory hashes plus metadata                                         |
+| `https://github.com/thomsonreuters/stamp/git/v1`               | `git`                 | Git repository commit and working-tree state                                    |
+| `https://github.com/thomsonreuters/stamp/github-workflow/v1`.  | `github-workflow`     | GitHub Actions workflow run context                                             |
+| `https://witness.dev/attestations/jwt/v0.1`                    | `jwt`                 | JWT header, claims, and verification result                                     |
+| `https://attestations.thomsonreuters.com/pr-review/v1`         | `pr-review`           | Review evidence for a merged GitHub pull request                                |
+| `https://attestations.thomsonreuters.com/source-provenance/v1` | `source-provenance`   | Merge-pinned bridge from a landed commit to its reviewed and continuity parents |
+| `https://github.com/thomsonreuters/stamp/sbom/v1`              | `sbom`                | Wrapped CycloneDX or SPDX SBOM document                                         |
+| `https://github.com/thomsonreuters/stamp/scan-result/v1`       | `scan-result`         | Normalized SAST or SCA security scan findings                                   |
 
 All predicates are wrapped in an in-toto Statement v1 envelope. See the [in-toto Statement specification](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) for the envelope shape (`_type`, `subject`, `predicateType`, `predicate`).
 
@@ -300,6 +301,54 @@ This is a project-specific predicate type. Field names use camelCase to match th
 
 - The subject is the repository URL with `gitCommit` set to the landed commit, never the pull request head.
 - Reviewer identities are numeric GitHub IDs, as referenced by the ruleset. Team membership at merge time is not recorded.
+
+---
+
+## source-provenance
+
+### URI
+
+`https://attestations.thomsonreuters.com/source-provenance/v1`
+
+### Producer(s)
+
+- `source-provenance`
+
+### Top-level shape
+
+- `mergedRevision`: the destination branch's full `refs/heads/...` ref and
+  landed commit digest. The in-toto subject is the repository URL plus this
+  ref and digest.
+- `mergeStrategy`: `merge`, `squash`, or `rebase`, using the shared
+  `pr-review` strategy derivation.
+- `reviewedParentRevisions`: exactly one `reviewed-head` edge from the PR's
+  authenticated `head.sha`; integration landings add one `continuity-parent`
+  edge from the landed commit's first parent.
+- `pullRequest`, `mergedBy`, and `mergedAt`: merge event identifiers.
+- `actualApprovals`: latest review state per distinct reviewer at collection.
+- `claimedTier` and `claimedRequiredApprovals`: copied from the verified
+  predecessor statement.
+- `observedRequiredApprovals` and `observedControls`: ruleset-derived controls
+  observed in the shared collection snapshot.
+
+### Predecessor and trust boundary
+
+The required `predecessor-statement` input must be a single-subject
+`source-onboarding/v1` or `source-provenance/v1` statement for the same
+repository and full base-branch ref. The attestor validates statement content
+and copies the claims; the caller must verify the signature and trusted signer.
+The attestor does not sign or publish the resulting statement.
+
+### Limitations
+
+The pilot reads rulesets, not classic branch protection. Rule-suite evidence
+does not identify the individual rulesets or approval parameters; HTTP 404 is
+recorded as unavailable. Identity landings fail closed to avoid a
+self-referencing edge, and multi-commit rebase integrations are unsupported
+because determining their prior base tip would require a history walk.
+
+See the [source-provenance attestor](./attestors.md#source-provenance) and its
+[contract](../policy-engine/source-provenance-contract.md).
 
 ---
 
